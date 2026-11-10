@@ -16,6 +16,7 @@ import {
   Sun,
   Moon,
   Download,
+  Film,
 } from 'lucide-react';
 import { Thread, CustomET } from '../types';
 import { EtDigitalLogo } from './EtDigitalLogo';
@@ -41,6 +42,7 @@ interface SidebarThreadsProps {
   onCreateCustomEt: () => void;
   onOpenMemoryBank: () => void;
   onOpenVisualStudio: () => void;
+  onOpenVideoStudio?: () => void;
   onOpenVoiceMode: () => void;
   onExportTranscript: () => void;
   memoryCount: number;
@@ -65,6 +67,7 @@ export const SidebarThreads: React.FC<SidebarThreadsProps> = ({
   customEts,
   onOpenMemoryBank,
   onOpenVisualStudio,
+  onOpenVideoStudio,
   onOpenVoiceMode,
   onExportTranscript,
   memoryCount,
@@ -213,6 +216,24 @@ export const SidebarThreads: React.FC<SidebarThreadsProps> = ({
               <span>Visual Studio (8K)</span>
             </span>
           </button>
+
+          {onOpenVideoStudio && (
+            <button
+              onClick={() => {
+                onOpenVideoStudio();
+                closeOnMobile();
+              }}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-900 transition-colors"
+            >
+              <span className="flex items-center gap-2.5">
+                <Film className="w-4 h-4 text-cyan-400" />
+                <span>Video Studio (VideoX)</span>
+              </span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800/40 font-mono">
+                Wan2.1
+              </span>
+            </button>
+          )}
 
           <button
             onClick={() => {

@@ -11,6 +11,8 @@ export interface PromptPlaybookItem {
   id: string;
   category:
     | 'budderfly'
+    | 'worldmonitor'
+    | 'videox'
     | 'gos'
     | 'audits'
     | 'visuals'
@@ -28,6 +30,76 @@ export interface PromptPlaybookItem {
 }
 
 export const PROMPT_LIBRARY_ITEMS: PromptPlaybookItem[] = [
+  {
+    id: 'pl-worldmonitor-chokepoint',
+    category: 'worldmonitor',
+    categoryLabel: 'WorldMonitor Intelligence',
+    capabilityTag: 'Maritime Chokepoint Radar',
+    title: 'WorldMonitor: Global Trade Corridors & Supply Chain Bottlenecks',
+    description:
+      'Audits the Strait of Malacca, Bab el-Mandeb / Red Sea, Suez, Panama Canal, and Hormuz to calculate freight cost inflation and delivery lead times for Q4 2026.',
+    prompt:
+      'Run a WorldMonitor situational risk assessment on global maritime trade choke points (Strait of Malacca, Bab el-Mandeb, Suez, Panama Canal, Hormuz) affecting luxury retail and print-on-demand supply chains for Q4 2026. Give me concrete second-order container rate impacts.',
+    recommendedEtId: 'et-worldmonitor',
+    requiresWebSearch: true,
+  },
+  {
+    id: 'pl-worldmonitor-cii',
+    category: 'worldmonitor',
+    categoryLabel: 'WorldMonitor Intelligence',
+    capabilityTag: 'Country Instability Index',
+    title: 'WorldMonitor: Country Instability (CII v14) & Sovereign Risk Audit',
+    description:
+      'Uses WorldMonitor Tier-1 stability scoring to evaluate manufacturing and energy hubs, identifying second-order currency volatility and sovereign debt exposure.',
+    prompt:
+      'Audit the latest Country Instability Index (CII v14) across Tier-1 manufacturing and energy hubs, and give me the second-order market impact on interest rates, commodity prices (Brent/LNG), and dollar liquidity.',
+    recommendedEtId: 'et-worldmonitor',
+    requiresWebSearch: true,
+  },
+  {
+    id: 'pl-videox-reels',
+    category: 'videox',
+    categoryLabel: 'VideoX-Fun & Video Gen',
+    capabilityTag: 'VideoX-Fun 15s Showcase',
+    title: 'VideoX-Fun: 15-Second Dynamic TikTok/Reels Video Motion Prompt',
+    description:
+      'Generates a complete VideoX-Fun (Wan2.1 / CogVideoX) multi-frame motion prompt with camera choreography (macro zoom-in, 360 orbit) for a viral apparel reveal.',
+    prompt:
+      'Generate a 15-second VideoX-Fun motion prompt for TikTok/Reels showing off a vintage 70s screen-print t-shirt. Include exact camera motion parameters (macro zoom to 360 orbit), lighting transitions, and the exact VideoX-Fun CLI inference command.',
+  },
+  {
+    id: 'pl-videox-drone',
+    category: 'videox',
+    categoryLabel: 'VideoX-Fun & Video Gen',
+    capabilityTag: 'Cinematic Camera Glide',
+    title: 'VideoX-Fun: Cinematic 35mm Drone Flyover & Camera Movement Prompt',
+    description:
+      'Constructs a professional VideoX-Fun prompt with low-angle tracking, smooth gimbal stabilization, and 35mm film still dynamics for high-end video synthesis.',
+    prompt:
+      'Write a VideoX-Fun cinematic camera motion prompt for a slow, majestic low-altitude drone glide through an industrial creative warehouse loft into a warm analog audio studio, including Wan2.1 resolution and frame count specs.',
+  },
+  {
+    id: 'pl-nano-banana-diorama',
+    category: 'visuals',
+    categoryLabel: '8K Visuals & Mockups',
+    capabilityTag: 'Awesome Nano Banana',
+    title: 'Nano Banana: Isometric 3D Architectural Cutaway & Diorama',
+    description:
+      'Applies the Awesome-Nano-Banana 3D spatial prompt architecture with tilt-shift lenses and intricate interior cross-sections.',
+    prompt:
+      'Generate an image of an intricate isometric 3D architectural cross-section cutaway of a modern two-story creative agency loft and book collector study, exposed oak timber beams, warm recessed floor lighting, miniature diorama depth of field, 8k.',
+  },
+  {
+    id: 'pl-dalle-mini-brainstorm',
+    category: 'visuals',
+    categoryLabel: '8K Visuals & Mockups',
+    capabilityTag: 'DALL-E Mini / Craiyon',
+    title: 'DALL-E Mini: 9-Grid Conceptual Juxtaposition Brainstorm',
+    description:
+      'Leverages DALL-E Mini / Craiyon prompt tokens to explore unexpected creative visual juxtapositions in a vintage digital art aesthetic.',
+    prompt:
+      'Generate a DALL-E Mini vintage conceptual illustration of an astronaut playing chess with a giant glowing neon owl on an asteroid, retro surrealist digital art style, expressive 3x3 brainstorm aesthetic, vivid saturated color contrast.',
+  },
   {
     id: 'pl-budderfly-concepts',
     category: 'budderfly',
@@ -245,6 +317,8 @@ export const PROMPT_LIBRARY_ITEMS: PromptPlaybookItem[] = [
 
 const CATEGORIES = [
   { id: 'all', label: 'All Capabilities' },
+  { id: 'worldmonitor', label: 'WorldMonitor Intel' },
+  { id: 'videox', label: 'VideoX Video Gen' },
   { id: 'budderfly', label: 'Budderfly Collection' },
   { id: 'pod', label: 'Etsy & POD Math' },
   { id: 'gos', label: 'GOS & B2B Growth' },

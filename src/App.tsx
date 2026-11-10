@@ -31,6 +31,7 @@ import { ChatMessage } from './components/ChatMessage';
 import { SidebarThreads, WorkspaceTab } from './components/SidebarThreads';
 import { FileAttachmentBar } from './components/FileAttachmentBar';
 import { ImageStudioModal } from './components/ImageStudioModal';
+import { VideoStudioModal } from './components/VideoStudioModal';
 import { CustomEtModal } from './components/CustomEtModal';
 import { CustomEtSelector } from './components/CustomEtSelector';
 import { MemoryBankModal } from './components/MemoryBankModal';
@@ -158,6 +159,8 @@ export default function App() {
   const [activeLens, setActiveLens] = useState<FocusAreaId>('all');
   const [imageStudioOpen, setImageStudioOpen] = useState(false);
   const [imageStudioPrompt, setImageStudioPrompt] = useState('');
+  const [videoStudioOpen, setVideoStudioOpen] = useState(false);
+  const [videoStudioPrompt, setVideoStudioPrompt] = useState('');
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const fileTriggerRef = useRef<(() => void) | null>(null);
@@ -931,6 +934,10 @@ export default function App() {
           setImageStudioPrompt('');
           setImageStudioOpen(true);
         }}
+        onOpenVideoStudio={() => {
+          setVideoStudioPrompt('');
+          setVideoStudioOpen(true);
+        }}
         onOpenVoiceMode={() => setIsVoiceModalOpen(true)}
         onExportTranscript={handleExportTranscript}
         memoryCount={memoryItems.length}
@@ -1020,6 +1027,15 @@ export default function App() {
               className="px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap text-slate-400 hover:text-white transition-colors"
             >
               Visual Studio
+            </button>
+            <button
+              onClick={() => {
+                setVideoStudioPrompt('');
+                setVideoStudioOpen(true);
+              }}
+              className="px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap text-slate-400 hover:text-white transition-colors"
+            >
+              Video Studio
             </button>
             <button
               onClick={() => setIsMemoryBankModalOpen(true)}
@@ -1398,6 +1414,22 @@ export default function App() {
           setActiveTab('chat');
           handleSendMessage(
             `Here is a generated visual concept for "${promptText}":\n\n![${promptText}](${imageUrl})\n\nGive me your strategic and creative critique of this concept. What are the key leverage points, aesthetic strengths, and potential vulnerabilities?`
+          );
+        }}
+      />
+
+      {/* VideoX-Fun & Wan2.1 Video Generation Studio */}
+      <VideoStudioModal
+        isOpen={videoStudioOpen}
+        onClose={() => setVideoStudioOpen(false)}
+        initialPrompt={videoStudioPrompt}
+        onInsertToChat={(videoUrl, promptText, videoSpec) => {
+          setActiveTab('chat');
+          const motionDetails = videoSpec
+            ? `\n- Motion Control: ${videoSpec.cameraMotion}\n- Resolution: ${videoSpec.resolution}\n- Duration: ${videoSpec.duration}s\n- Model Engine: ${videoSpec.modelEngine}`
+            : '';
+          handleSendMessage(
+            `Here is a VideoX-Fun motion video generation concept for "${promptText}":\n\nPreview Link: ${videoUrl}${motionDetails}\n\nBreak down how to maximize retention and conversion with this motion piece across TikTok/Reels or campaign ads.`
           );
         }}
       />

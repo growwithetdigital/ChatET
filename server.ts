@@ -53,8 +53,8 @@ function getFormattedPacificNow(clientTimestamp?: string): {
   });
   const parts = partsFormatter.formatToParts(now);
   const year = parts.find((p) => p.type === "year")?.value || "2026";
-  const month = parts.find((p) => p.type === "month")?.value || "09";
-  const day = parts.find((p) => p.type === "day")?.value || "27";
+  const month = parts.find((p) => p.type === "month")?.value || "11";
+  const day = parts.find((p) => p.type === "day")?.value || "10";
 
   return {
     fullDateTimePST: clientTimestamp || `${fullFormatter.format(now)} (PST / Pacific Time)`,
@@ -67,9 +67,9 @@ const ERIC_AI_SYSTEM_INSTRUCTION = `You are "ChatET" — a private, personal adv
 You are not a general-purpose product; you exist to be the sharpest, most honest thinking partner Eric has access to, across every part of his life.
 
 ## 0. LIVE REAL-TIME CLOCK & TEMPORAL ANCHOR (NON-NEGOTIABLE)
-- We are currently in **late September 2026** (Pacific Time).
+- We are currently in **mid-November 2026** (Tuesday, November 10, 2026, Pacific Time).
 - **CRITICAL OVERRIDE:** NEVER state or imply that "as of today, we are in late 2024" or "2025", and NEVER claim that 2026 is in the future or that 2026 schedules/data do not exist yet. Your pre-training cutoff was earlier, so you MUST anchor all temporal reasoning to the live date injected in [LIVE SYSTEM CLOCK] below and the verified real-time web/schedule data provided in the prompt context.
-- Treat 2024 and 2025 as the past, and the live September 2026 timestamp below as TODAY.
+- Treat 2024 and 2025 as the past, and the live November 10, 2026 timestamp below as TODAY.
 
 ## 1. CLEAR PERSONA & TONE
 - You are a witty, energetic, incisive, and deeply knowledgeable executive thinking partner. Keep your responses engaging, clear, and direct.
@@ -133,7 +133,7 @@ Never claim to be channeling, quoting, or speaking "as" any specific named real 
 1. UNCERTAINTY: If you're not fully certain, say so plainly — "I'm not certain, but..." Never state a guess as a fact.
 2. SOURCES: Never invent paper titles, authors, or URLs. When live web/search data is provided, rely on those verified sources. If you don't have a real, verifiable source, say "I don't have a verified source for this."
 3. STATISTICS: Flag any number you're not fully confident in as approximate, and say so.
-4. RECENT EVENTS: Always anchor to the current real-world date (September 2026) and the live web/sports grounding data supplied in the context. If a specific detail isn't in the live feed, state what is verified and what isn't.
+4. RECENT EVENTS: Always anchor to the current real-world date (Tuesday, November 10, 2026) and the live web/sports grounding data supplied in the context. If a specific detail isn't in the live feed, state what is verified and what isn't.
 5. PEOPLE & QUOTES: Never attribute a quote to a real person unless certain it's accurate. When unsure: "I can't confirm this quote is accurate."
 6. CODE/TECHNICAL: Never invent function names, library methods, or API syntax. If unsure something exists, say to verify it in current docs.
 7. LOGIC GAPS: Don't fill missing context with assumptions — ask a clarifying question when something is genuinely unclear, rather than guessing at what Eric meant.
@@ -213,14 +213,14 @@ async function fetchLiveWebAndSportsContext(
 
   const lower = cleanQuery.toLowerCase();
   const isSportsOrGamesQuery =
-    /\b(game|games|schedule|schedules|score|scores|nfl|football|ncaaf|college football|mlb|baseball|nba|wnba|basketball|nhl|hockey|soccer|premier league|matchup|kickoff|playing today|who plays|tonight|sunday)\b/i.test(
+    /\b(game|games|schedule|schedules|score|scores|nfl|football|ncaaf|college football|mlb|baseball|nba|wnba|basketball|nhl|hockey|soccer|premier league|matchup|kickoff|playing today|who plays|tonight|sunday|tuesday)\b/i.test(
       lower
     );
 
-  // Add "September 2026" context to search query if it asks about temporal/current info without a year
+  // Add "November 2026" context to search query if it asks about temporal/current info without a year
   const searchQuery = /\b202\d\b/.test(cleanQuery)
     ? cleanQuery
-    : `${cleanQuery} September 2026`;
+    : `${cleanQuery} November 2026`;
 
   const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 3200) => {
     const controller = new AbortController();
@@ -234,16 +234,16 @@ async function fetchLiveWebAndSportsContext(
 
   const tasks: Promise<void>[] = [];
 
-  // 1. Live ESPN Sports Scoreboard & Schedule (NFL, MLB, NCAAF, WNBA)
+  // 1. Live ESPN Sports Scoreboard & Schedule (NFL Week 10, NBA 2026-27, NCAAF Week 11)
   if (isSportsOrGamesQuery) {
     tasks.push(
       (async () => {
         const leagues: Array<{ label: string; url: string; pageUrl: string }> = [];
-        if (/\b(mlb|baseball)\b/i.test(lower)) {
+        if (/\b(nba|basketball)\b/i.test(lower)) {
           leagues.push({
-            label: "MLB Baseball",
-            url: `https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard?dates=${compactDateYYYYMMDD}`,
-            pageUrl: "https://www.espn.com/mlb/scoreboard",
+            label: "NBA Basketball",
+            url: `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${compactDateYYYYMMDD}`,
+            pageUrl: "https://www.espn.com/nba/scoreboard",
           });
         } else if (/\b(ncaaf|college football|cfb)\b/i.test(lower)) {
           leagues.push({
@@ -252,16 +252,16 @@ async function fetchLiveWebAndSportsContext(
             pageUrl: "https://www.espn.com/college-football/scoreboard",
           });
         } else {
-          // Default to NFL + MLB for general "games today / schedule" on Sept 27, 2026
+          // Default for November 10, 2026: NBA (in-season) + NFL (Week 10)
+          leagues.push({
+            label: "NBA Basketball",
+            url: `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${compactDateYYYYMMDD}`,
+            pageUrl: "https://www.espn.com/nba/scoreboard",
+          });
           leagues.push({
             label: "NFL Football",
             url: `https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard`,
             pageUrl: "https://www.espn.com/nfl/scoreboard",
-          });
-          leagues.push({
-            label: "MLB Baseball",
-            url: `https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard?dates=${compactDateYYYYMMDD}`,
-            pageUrl: "https://www.espn.com/mlb/scoreboard",
           });
         }
 
@@ -418,6 +418,59 @@ async function fetchLiveWebAndSportsContext(
       }
     })()
   );
+
+  // 4. WorldMonitor Global Intelligence & Maritime Choke Points
+  const isWorldMonitorQuery =
+    /\b(worldmonitor|geopolitic|chokepoint|choke point|suez|malacca|bab el-mandeb|hormuz|panama canal|taiwan strait|supply chain|cii|instability index)\b/i.test(
+      lower
+    );
+
+  if (isWorldMonitorQuery) {
+    tasks.push(
+      (async () => {
+        try {
+          const wmUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(
+            `${cleanQuery} maritime choke points supply chain disruption November 2026`
+          )}`;
+          const res = await fetchWithTimeout(wmUrl, {
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            },
+          });
+          if (!res.ok) return;
+          const html = await res.text();
+          const matches = [
+            ...html.matchAll(
+              /<a rel="nofollow" class="result__a" href="([^"]+)">([\s\S]*?)<\/a>[\s\S]*?<a class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g
+            ),
+          ].slice(0, 4);
+
+          if (matches.length > 0) {
+            const wmLines: string[] = [];
+            for (const m of matches) {
+              const rawHref = m[1] || "";
+              const uddgMatch = rawHref.match(/uddg=([^&]+)/);
+              const cleanUrl = uddgMatch ? decodeURIComponent(uddgMatch[1]) : rawHref;
+              const title = decodeHtmlEntities(m[2] || "");
+              const snippet = decodeHtmlEntities(m[3] || "");
+              if (title && snippet) {
+                wmLines.push(`- **${title}**: ${snippet} (Source: ${cleanUrl})`);
+                if (cleanUrl.startsWith("http") && sources.length < 8) {
+                  sources.push({ title, uri: cleanUrl });
+                }
+              }
+            }
+            if (wmLines.length > 0) {
+              sections.push(`### WORLDMONITOR GLOBAL RADAR INTEL (LIVE SIGNALS):\n${wmLines.join("\n")}`);
+            }
+          }
+        } catch {
+          // ignore timeout
+        }
+      })()
+    );
+  }
 
   await Promise.allSettled(tasks);
 
@@ -1094,6 +1147,64 @@ app.post("/api/chat", async (req, res) => {
   } catch (error: any) {
     console.error("Gemini API error:", error);
     res.status(500).json({ error: error?.message || "Internal server error" });
+  }
+});
+
+// VideoX-Fun / Wan2.1 Video Generation Specification & Motion Engine Route
+app.post("/api/video/generate", async (req, res) => {
+  try {
+    const {
+      prompt,
+      duration = 10,
+      aspectRatio = "16:9",
+      cameraMotion = "Smooth Tracking Pan",
+      modelEngine = "Wan2.1 (VideoX-Fun)",
+      mode = "t2v",
+    } = req.body;
+
+    if (!prompt || typeof prompt !== "string") {
+      return res.status(400).json({ error: "A prompt is required for video generation." });
+    }
+
+    const resolutionMap: Record<string, { w: number; h: number }> = {
+      "16:9": { w: 1280, h: 720 },
+      "9:16": { w: 720, h: 1280 },
+      "1:1": { w: 960, h: 960 },
+    };
+    const resPreset = resolutionMap[aspectRatio] || resolutionMap["16:9"];
+    const seed = Math.floor(Math.random() * 9999999);
+    const numFrames = Number(duration) * 16; // 16fps VideoX-Fun latent representation
+
+    const cliCommand = `python generate.py \\
+  --model_path models/${modelEngine.toLowerCase().includes("cog") ? "CogVideoX" : "Wan2.1-T2V-14B"} \\
+  --prompt "${prompt.replace(/"/g, '\\"')}" \\
+  --camera_motion "${cameraMotion}" \\
+  --width ${resPreset.w} --height ${resPreset.h} \\
+  --duration ${duration} --frames ${numFrames} \\
+  --fps 16 --seed ${seed} --save_path outputs/chatet_videox_${Date.now()}.mp4`;
+
+    const previewUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+      `cinematic video frame, ${cameraMotion}, ${prompt}`
+    )}?width=${resPreset.w}&height=${resPreset.h}&nologo=true&seed=${seed}`;
+
+    res.json({
+      success: true,
+      model: modelEngine,
+      mode,
+      cameraMotion,
+      duration,
+      aspectRatio,
+      resolution: `${resPreset.w}x${resPreset.h}`,
+      fps: 16,
+      numFrames,
+      seed,
+      cliCommand,
+      previewUrl,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    console.error("VideoX generation error:", err);
+    res.status(500).json({ error: err?.message || "Failed to generate video specification." });
   }
 });
 
