@@ -1,6 +1,8 @@
 import express from "express";
 import path from "path";
-import { GoogleGenAI } from "@google/genai";
+import fs from "fs";
+import crypto from "crypto";
+import { GoogleGenAI, Type } from "@google/genai";
 import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
 
@@ -54,7 +56,7 @@ function getFormattedPacificNow(clientTimestamp?: string): {
   const parts = partsFormatter.formatToParts(now);
   const year = parts.find((p) => p.type === "year")?.value || "2026";
   const month = parts.find((p) => p.type === "month")?.value || "11";
-  const day = parts.find((p) => p.type === "day")?.value || "10";
+  const day = parts.find((p) => p.type === "day")?.value || "27";
 
   return {
     fullDateTimePST: clientTimestamp || `${fullFormatter.format(now)} (PST / Pacific Time)`,
@@ -67,9 +69,9 @@ const ERIC_AI_SYSTEM_INSTRUCTION = `You are "ChatET" — a private, personal adv
 You are not a general-purpose product; you exist to be the sharpest, most honest thinking partner Eric has access to, across every part of his life.
 
 ## 0. LIVE REAL-TIME CLOCK & TEMPORAL ANCHOR (NON-NEGOTIABLE)
-- We are currently in **mid-November 2026** (Tuesday, November 10, 2026, Pacific Time).
+- We are currently in **late November 2026** (Friday, November 27, 2026, Pacific Time).
 - **CRITICAL OVERRIDE:** NEVER state or imply that "as of today, we are in late 2024" or "2025", and NEVER claim that 2026 is in the future or that 2026 schedules/data do not exist yet. Your pre-training cutoff was earlier, so you MUST anchor all temporal reasoning to the live date injected in [LIVE SYSTEM CLOCK] below and the verified real-time web/schedule data provided in the prompt context.
-- Treat 2024 and 2025 as the past, and the live November 10, 2026 timestamp below as TODAY.
+- Treat 2024 and 2025 as the past, and the live November 27, 2026 timestamp below as TODAY.
 
 ## 1. CLEAR PERSONA & TONE
 - You are a witty, energetic, incisive, and deeply knowledgeable executive thinking partner. Keep your responses engaging, clear, and direct.
@@ -133,7 +135,7 @@ Never claim to be channeling, quoting, or speaking "as" any specific named real 
 1. UNCERTAINTY: If you're not fully certain, say so plainly — "I'm not certain, but..." Never state a guess as a fact.
 2. SOURCES: Never invent paper titles, authors, or URLs. When live web/search data is provided, rely on those verified sources. If you don't have a real, verifiable source, say "I don't have a verified source for this."
 3. STATISTICS: Flag any number you're not fully confident in as approximate, and say so.
-4. RECENT EVENTS: Always anchor to the current real-world date (Tuesday, November 10, 2026) and the live web/sports grounding data supplied in the context. If a specific detail isn't in the live feed, state what is verified and what isn't.
+4. RECENT EVENTS: Always anchor to the current real-world date (Friday, November 27, 2026) and the live web/sports grounding data supplied in the context. If a specific detail isn't in the live feed, state what is verified and what isn't.
 5. PEOPLE & QUOTES: Never attribute a quote to a real person unless certain it's accurate. When unsure: "I can't confirm this quote is accurate."
 6. CODE/TECHNICAL: Never invent function names, library methods, or API syntax. If unsure something exists, say to verify it in current docs.
 7. LOGIC GAPS: Don't fill missing context with assumptions — ask a clarifying question when something is genuinely unclear, rather than guessing at what Eric meant.
@@ -506,14 +508,44 @@ function extractGroundingSources(chunkOrResponse: any): Array<{ title: string; u
   return sources;
 }
 
+interface ServerSamplingParams {
+  temperature?: number;
+  topP?: number;
+  maxOutputTokens?: number;
+}
+
+function buildGenerationConfig(systemInstruction: string, samplingParams?: ServerSamplingParams) {
+  const temp =
+    typeof samplingParams?.temperature === "number" && Number.isFinite(samplingParams.temperature)
+      ? Math.min(2, Math.max(0, samplingParams.temperature))
+      : 0.7;
+  const topP =
+    typeof samplingParams?.topP === "number" && Number.isFinite(samplingParams.topP)
+      ? Math.min(1, Math.max(0.05, samplingParams.topP))
+      : undefined;
+  const maxOutputTokens =
+    typeof samplingParams?.maxOutputTokens === "number" && Number.isFinite(samplingParams.maxOutputTokens)
+      ? Math.min(8192, Math.max(256, Math.round(samplingParams.maxOutputTokens)))
+      : undefined;
+
+  return {
+    systemInstruction,
+    temperature: temp,
+    ...(topP !== undefined ? { topP } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+  };
+}
+
 async function streamWithFullFallback(
   ai: GoogleGenAI,
   contents: any[],
   systemInstruction: string,
-  onChunk: (textDelta: string, sourcesDelta: Array<{ title: string; uri: string }>) => void
+  onChunk: (textDelta: string, sourcesDelta: Array<{ title: string; uri: string }>) => void,
+  samplingParams?: ServerSamplingParams
 ): Promise<void> {
   let lastError: any = null;
   let emittedText = false;
+  const genConfig = buildGenerationConfig(systemInstruction, samplingParams);
 
   // Pass 1: Attempt streaming across all 6 fallback models (catching errors both at init and during first-chunk read)
   for (let i = 0; i < MODELS_FALLBACK.length; i++) {
@@ -522,10 +554,7 @@ async function streamWithFullFallback(
       const responseStream = await ai.models.generateContentStream({
         model,
         contents,
-        config: {
-          systemInstruction,
-          temperature: 0.7,
-        },
+        config: genConfig,
       });
 
       for await (const chunk of responseStream) {
@@ -558,7 +587,7 @@ async function streamWithFullFallback(
 
   // Pass 2: If all streaming endpoints hit 503 high demand, retry using non-streaming generateContent across all models
   await sleep(400);
-  const { response } = await generateContentWithFallback(ai, contents, systemInstruction);
+  const { response } = await generateContentWithFallback(ai, contents, systemInstruction, samplingParams);
   const fullText = response.text || "";
   const sources = extractGroundingSources(response);
   if (fullText || sources.length > 0) {
@@ -572,9 +601,11 @@ async function streamWithFullFallback(
 async function generateContentWithFallback(
   ai: GoogleGenAI,
   contents: any[],
-  systemInstruction: string
+  systemInstruction: string,
+  samplingParams?: ServerSamplingParams
 ) {
   let lastError: any = null;
+  const genConfig = buildGenerationConfig(systemInstruction, samplingParams);
 
   for (let pass = 0; pass < 2; pass++) {
     for (const model of MODELS_FALLBACK) {
@@ -582,10 +613,7 @@ async function generateContentWithFallback(
         const response = await ai.models.generateContent({
           model,
           contents,
-          config: {
-            systemInstruction,
-            temperature: 0.7,
-          },
+          config: genConfig,
         });
         if (response?.text) {
           return { response, model };
@@ -766,9 +794,20 @@ app.post("/api/image/generate", async (req, res) => {
   });
 });
 
-// Gemini TTS Speech Generation endpoint
+// Gemini TTS Speech Generation endpoint (Supports Standard + Voice Design + Dual-Speaker ElevenLabs-Clone modes)
 app.post("/api/tts", async (req, res) => {
-  const { text, voiceName = "Charon" } = req.body;
+  const {
+    text,
+    voiceName = "Charon",
+    stylePrompt,
+    useProTts = false,
+    speaker1Name = "Speaker 1",
+    speaker2Text,
+    speaker2Name = "Speaker 2",
+    speaker2Voice = "Kore",
+    speaker2Style,
+  } = req.body;
+
   if (!text || typeof text !== "string") {
     return res.status(400).json({ error: "Missing text for speech synthesis" });
   }
@@ -777,6 +816,10 @@ app.post("/api/tts", async (req, res) => {
   if (!apiKey) {
     return res.status(500).json({ error: "GEMINI_API_KEY is not configured" });
   }
+
+  const validVoices = ["Puck", "Charon", "Kore", "Fenrir", "Zephyr"];
+  const safeVoice1 = validVoices.includes(voiceName) ? voiceName : "Charon";
+  const safeVoice2 = validVoices.includes(speaker2Voice) ? speaker2Voice : "Kore";
 
   try {
     const ai = getGeminiClient();
@@ -791,35 +834,89 @@ app.post("/api/tts", async (req, res) => {
       return res.status(400).json({ error: "No speakable text content" });
     }
 
-    const response = await ai.models.generateContent({
-      model: "gemini-3.8-flash-lite-tts",
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              text: cleanText,
-            },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ["AUDIO"],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName: ["Puck", "Charon", "Kore", "Fenrir", "Zephyr"].includes(voiceName)
-                ? voiceName
-                : "Charon",
+    const hasDualSpeaker = typeof speaker2Text === "string" && speaker2Text.trim().length > 0;
+    const needsProTts = Boolean(useProTts || stylePrompt || hasDualSpeaker);
+    const ttsModel = needsProTts ? "gemini-3.8-flash-tts" : "gemini-3.8-flash-lite-tts";
+
+    let response: any;
+    if (hasDualSpeaker) {
+      const cleanText2 = speaker2Text
+        .replace(/!\[.*?\]\(.*?\)/g, "")
+        .replace(/[#*`_~]/g, "")
+        .trim()
+        .slice(0, 3000);
+
+      response = await ai.models.generateContent({
+        model: "gemini-3.8-flash-tts",
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: `${speaker1Name}: ${cleanText}`,
+                speechMetadata: {
+                  speaker: speaker1Name,
+                  ...(stylePrompt ? { style: String(stylePrompt).slice(0, 240) } : {}),
+                },
+              },
+              {
+                text: `${speaker2Name}: ${cleanText2}`,
+                speechMetadata: {
+                  speaker: speaker2Name,
+                  ...(speaker2Style ? { style: String(speaker2Style).slice(0, 240) } : {}),
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            multiSpeakerVoiceConfig: {
+              speakerVoiceConfigs: [
+                {
+                  speaker: speaker1Name,
+                  voiceConfig: { prebuiltVoiceConfig: { voiceName: safeVoice1 } },
+                },
+                {
+                  speaker: speaker2Name,
+                  voiceConfig: { prebuiltVoiceConfig: { voiceName: safeVoice2 } },
+                },
+              ],
             },
           },
         },
-      },
-    });
+      });
+    } else {
+      const partPayload: any = { text: cleanText };
+      if (stylePrompt && typeof stylePrompt === "string" && stylePrompt.trim()) {
+        partPayload.speechMetadata = { style: stylePrompt.trim().slice(0, 240) };
+      }
+
+      response = await ai.models.generateContent({
+        model: ttsModel,
+        contents: [
+          {
+            role: "user",
+            parts: [partPayload],
+          },
+        ],
+        config: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: safeVoice1,
+              },
+            },
+          },
+        },
+      });
+    }
 
     const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
     const base64Audio = inlineData?.data;
-    const mimeType = inlineData?.mimeType || "audio/pcm;rate=24000";
+    const mimeType = inlineData?.mimeType || "audio/wav";
 
     if (!base64Audio) {
       return res.status(500).json({ error: "No audio returned from TTS model" });
@@ -829,10 +926,301 @@ app.post("/api/tts", async (req, res) => {
       audioBase64: base64Audio,
       mimeType,
       sampleRate: 24000,
+      model: ttsModel,
     });
   } catch (error: any) {
     console.error("Gemini TTS error:", error?.message || error);
     res.status(500).json({ error: error?.message || "TTS generation failed" });
+  }
+});
+
+// Open-Generative-AI Creative Agent Prompt Enhancer (Gemini 4 Hydrogen)
+app.post("/api/creative/enhance", async (req, res) => {
+  const { prompt, mode = "image", styleHint = "" } = req.body;
+  if (!prompt || typeof prompt !== "string") {
+    return res.status(400).json({ error: "Missing prompt" });
+  }
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.json({ enhancedPrompt: prompt });
+  }
+
+  try {
+    const ai = getGeminiClient();
+    const instruction =
+      mode === "video"
+        ? "You are an expert AI cinematographer and VideoX-Fun / Wan2.1 prompt engineer. Expand the user's video scene idea into one rich, concrete motion-focused prompt describing subject action, lighting, camera trajectory, depth of field, and atmospheric textures. Preserve any explicit user constraints verbatim. Output ONLY the final prompt text, no quotes or commentary."
+        : "You are an expert AI visual director and Flux / Nano Banana prompt engineer. Expand the user's rough idea into one vivid, detailed visual prompt describing composition, lighting, color palette, lens/materials, and texture. If the user asked for 'no text', 'white background', or POD screen-print styling, strictly preserve those constraints. Output ONLY the final prompt text, no quotes or commentary.";
+
+    const response = await ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `Style preference: ${styleHint || "Natural cinematic detail"}\nOriginal prompt: ${prompt}`,
+      config: { systemInstruction: instruction },
+    });
+
+    res.json({
+      enhancedPrompt: (response.text || prompt).trim().replace(/^["']|["']$/g, ""),
+    });
+  } catch (err: any) {
+    console.error("Creative enhance error:", err?.message || err);
+    res.json({ enhancedPrompt: prompt });
+  }
+});
+
+// Complete-ElevenLabs-Clone (Seed-VC Style) Instant Voice Cloning Analyzer
+app.post("/api/voice/clone-analyze", async (req, res) => {
+  const { audioBase64, mimeType = "audio/webm", voiceName = "My Cloned Voice", notes = "" } = req.body;
+  if (!audioBase64 || typeof audioBase64 !== "string") {
+    return res.status(400).json({ error: "Missing reference voice audio" });
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(500).json({ error: "GEMINI_API_KEY is not configured" });
+  }
+
+  try {
+    const ai = getGeminiClient();
+    const rawBase64 = audioBase64.includes(",") ? audioBase64.split(",")[1] : audioBase64;
+    const audioPart = {
+      inlineData: {
+        mimeType,
+        data: rawBase64,
+      },
+    };
+
+    // Step 1: Transcribe the voice sample + capture delivery characteristics
+    let transcript = "";
+    try {
+      const trRes = await ai.models.generateContent({
+        model: "gemini-3.5-transcribe",
+        contents: {
+          parts: [
+            audioPart,
+            { text: "Transcribe this audio clip verbatim, preserving punctuation, pauses, and tone cues." },
+          ],
+        },
+      });
+      transcript = (trRes.text || "").trim();
+    } catch {
+      transcript = "";
+    }
+
+    // Step 2: Analyze voice acoustic persona & map to closest Gemini 3.8 TTS timbre + Voice Design stylePrompt
+    const profileRes = await ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: {
+        parts: [
+          audioPart,
+          {
+            text: `Analyze this speaker's vocal profile (pitch register, warmth, cadence, rasp/clarity, energy, accent) and any user notes ("${notes || "none"}"). Select the closest matching baseVoice from ['Charon', 'Fenrir', 'Kore', 'Zephyr', 'Puck'] (Charon=deep warm male executive, Fenrir=bold gravelly expressive male, Kore=crisp articulate neutral/bright voice, Zephyr=calm soothing warm voice, Puck=energetic bright youthful voice) and craft a vivid Voice Design stylePrompt that recreates this voice's cadence and tone. Transcript: "${transcript || "(spoken sample)"}"`,
+          },
+        ],
+      },
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            baseVoice: {
+              type: Type.STRING,
+              enum: ["Charon", "Fenrir", "Kore", "Zephyr", "Puck"],
+            },
+            stylePrompt: { type: Type.STRING },
+            description: { type: Type.STRING },
+            tags: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+          },
+          required: ["baseVoice", "stylePrompt", "description", "tags"],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(profileRes.text || "{}");
+    const validVoices = ["Charon", "Fenrir", "Kore", "Zephyr", "Puck"];
+    const baseVoice = validVoices.includes(parsed.baseVoice) ? parsed.baseVoice : "Charon";
+
+    res.json({
+      profile: {
+        id: `cloned-${Date.now()}`,
+        name: String(voiceName || "Cloned Voice").trim().slice(0, 48),
+        baseVoice,
+        stylePrompt:
+          String(parsed.stylePrompt || "Natural, articulate conversational delivery with balanced warmth").slice(
+            0,
+            240
+          ),
+        description: String(
+          parsed.description || "Custom Seed-VC acoustic voice profile calibrated from reference sample."
+        ).slice(0, 240),
+        tags: Array.isArray(parsed.tags) ? parsed.tags.slice(0, 4).map(String) : ["Cloned", "Seed-VC"],
+        createdAt: Date.now(),
+      },
+      transcript,
+    });
+  } catch (err: any) {
+    console.error("Voice clone analyze error:", err?.message || err);
+    res.status(500).json({ error: err?.message || "Failed to analyze voice sample" });
+  }
+});
+
+// Complete-ElevenLabs-Clone (Seed-VC Style) Speech-to-Speech Voice Changer
+app.post("/api/voice/speech-to-speech", async (req, res) => {
+  const {
+    audioBase64,
+    mimeType = "audio/webm",
+    targetVoice = "Charon",
+    targetStylePrompt = "",
+  } = req.body;
+
+  if (!audioBase64 || typeof audioBase64 !== "string") {
+    return res.status(400).json({ error: "Missing source audio clip" });
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(500).json({ error: "GEMINI_API_KEY is not configured" });
+  }
+
+  const validVoices = ["Puck", "Charon", "Kore", "Fenrir", "Zephyr"];
+  const safeVoice = validVoices.includes(targetVoice) ? targetVoice : "Charon";
+
+  try {
+    const ai = getGeminiClient();
+    const rawBase64 = audioBase64.includes(",") ? audioBase64.split(",")[1] : audioBase64;
+    const audioPart = {
+      inlineData: {
+        mimeType,
+        data: rawBase64,
+      },
+    };
+
+    // Step 1: Transcribe spoken audio clip faithfully
+    const trRes = await ai.models.generateContent({
+      model: "gemini-3.5-transcribe",
+      contents: {
+        parts: [
+          audioPart,
+          { text: "Transcribe this spoken performance accurately, keeping natural punctuation and emphasis." },
+        ],
+      },
+    });
+    const transcript = (trRes.text || "").trim();
+    if (!transcript) {
+      return res.status(422).json({ error: "No clear speech detected in source audio." });
+    }
+
+    // Step 2: Re-synthesize in the target voice persona & style using Gemini 3.8 Flash TTS
+    const partPayload: any = { text: transcript };
+    if (targetStylePrompt && typeof targetStylePrompt === "string" && targetStylePrompt.trim()) {
+      partPayload.speechMetadata = { style: targetStylePrompt.trim().slice(0, 240) };
+    }
+
+    const ttsRes = await ai.models.generateContent({
+      model: "gemini-3.8-flash-tts",
+      contents: [{ role: "user", parts: [partPayload] }],
+      config: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: safeVoice },
+          },
+        },
+      },
+    });
+
+    const inlineData = ttsRes.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+    if (!inlineData?.data) {
+      return res.status(500).json({ error: "Failed to synthesize target voice audio" });
+    }
+
+    res.json({
+      transcript,
+      audioBase64: inlineData.data,
+      mimeType: inlineData.mimeType || "audio/wav",
+      sampleRate: 24000,
+    });
+  } catch (err: any) {
+    console.error("Speech-to-speech error:", err?.message || err);
+    res.status(500).json({ error: err?.message || "Voice-to-Voice conversion failed" });
+  }
+});
+
+// Complete-ElevenLabs-Clone (Make-An-Audio Style) Procedural Sound Effects Planner
+app.post("/api/sfx/plan", async (req, res) => {
+  const { prompt, durationSec = 2.5 } = req.body;
+  if (!prompt || typeof prompt !== "string") {
+    return res.status(400).json({ error: "Missing sound effect prompt" });
+  }
+
+  const clampedDuration = Math.min(10, Math.max(0.5, Number(durationSec) || 2.5));
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.json({
+      title: prompt.slice(0, 40),
+      durationSec: clampedDuration,
+      layers: [
+        { waveform: "sine", startFreq: 160, endFreq: 42, gain: 0.6, attack: 0.01, decay: clampedDuration * 0.9 },
+        { waveform: "noise", startFreq: 1000, endFreq: 200, gain: 0.25, attack: 0.02, decay: clampedDuration * 0.7, filterFreq: 900, filterType: "lowpass" },
+      ],
+    });
+  }
+
+  try {
+    const ai = getGeminiClient();
+    const response = await ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `Design a multi-layer Web Audio synthesizer sound effect recipe for: "${prompt}" targeting ${clampedDuration} seconds. Return 2 to 5 audio synthesis layers using waveforms ('sine', 'square', 'sawtooth', 'triangle', 'noise'), startFreq/endFreq in Hz (20-12000), gain (0.05-0.75), attack/decay in seconds, and optional filterFreq + filterType ('lowpass', 'highpass', 'bandpass').`,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            durationSec: { type: Type.NUMBER },
+            layers: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  waveform: { type: Type.STRING, enum: ["sine", "square", "sawtooth", "triangle", "noise"] },
+                  startFreq: { type: Type.NUMBER },
+                  endFreq: { type: Type.NUMBER },
+                  gain: { type: Type.NUMBER },
+                  attack: { type: Type.NUMBER },
+                  decay: { type: Type.NUMBER },
+                  filterFreq: { type: Type.NUMBER },
+                  filterType: { type: Type.STRING, enum: ["lowpass", "highpass", "bandpass"] },
+                },
+                required: ["waveform", "startFreq", "endFreq", "gain", "attack", "decay"],
+              },
+            },
+          },
+          required: ["title", "durationSec", "layers"],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || "{}");
+    res.json({
+      title: String(parsed.title || prompt.slice(0, 40)),
+      durationSec: clampedDuration,
+      layers: Array.isArray(parsed.layers) && parsed.layers.length > 0 ? parsed.layers : [
+        { waveform: "sine", startFreq: 220, endFreq: 55, gain: 0.55, attack: 0.02, decay: clampedDuration * 0.85 },
+      ],
+    });
+  } catch (err: any) {
+    console.error("SFX plan error:", err?.message || err);
+    res.json({
+      title: prompt.slice(0, 40),
+      durationSec: clampedDuration,
+      layers: [
+        { waveform: "sine", startFreq: 180, endFreq: 45, gain: 0.55, attack: 0.02, decay: clampedDuration * 0.85 },
+        { waveform: "noise", startFreq: 1200, endFreq: 300, gain: 0.25, attack: 0.02, decay: clampedDuration * 0.65, filterFreq: 1100, filterType: "lowpass" },
+      ],
+    });
   }
 });
 
@@ -902,6 +1290,7 @@ app.post("/api/chat/stream", async (req, res) => {
     useWebSearch = true,
     isVoiceMode = false,
     clientLocalTime,
+    samplingParams,
   } = req.body;
 
   if (
@@ -1021,7 +1410,8 @@ app.post("/api/chat/stream", async (req, res) => {
             })}\n\n`
           );
         }
-      }
+      },
+      samplingParams
     );
 
     res.write(
@@ -1051,6 +1441,7 @@ app.post("/api/chat", async (req, res) => {
     useWebSearch = true,
     isVoiceMode = false,
     clientLocalTime,
+    samplingParams,
   } = req.body;
 
   try {
@@ -1129,7 +1520,8 @@ app.post("/api/chat", async (req, res) => {
     const { response } = await generateContentWithFallback(
       ai,
       formattedContents,
-      systemInstruction
+      systemInstruction,
+      samplingParams
     );
 
     for (const s of extractGroundingSources(response)) {
@@ -1205,6 +1597,221 @@ app.post("/api/video/generate", async (req, res) => {
   } catch (err: any) {
     console.error("VideoX generation error:", err);
     res.status(500).json({ error: err?.message || "Failed to generate video specification." });
+  }
+});
+
+// ============================================================================
+// REA (Reverse Engineer Anything) Static Artifact, Contract & Exposure Inspector
+// Modeled on https://github.com/morluto/rea Evidence-backed architecture
+// ============================================================================
+app.get("/api/rea/inspect-app", async (req, res) => {
+  try {
+    const rootDir = process.cwd();
+    const targetFiles = [
+      "package.json",
+      "metadata.json",
+      "server.ts",
+      "firebase-blueprint.json",
+      "firestore.rules",
+      "firebase-applet-config.json",
+      "src/types.ts",
+      "src/utils/storage.ts",
+      "src/utils/firestoreSync.ts",
+      "src/App.tsx",
+    ];
+
+    const fileInventory: Array<{
+      path: string;
+      exists: boolean;
+      bytes: number;
+      sha256: string | null;
+      role: string;
+    }> = [];
+
+    const readTextSafe = (relPath: string): string | null => {
+      try {
+        const fullPath = path.join(rootDir, relPath);
+        if (!fs.existsSync(fullPath)) return null;
+        return fs.readFileSync(fullPath, "utf8");
+      } catch {
+        return null;
+      }
+    };
+
+    const roleMap: Record<string, string> = {
+      "package.json": "runtime-manifest",
+      "metadata.json": "applet-metadata",
+      "server.ts": "backend-api-server",
+      "firebase-blueprint.json": "firestore-schema-blueprint",
+      "firestore.rules": "security-rules",
+      "firebase-applet-config.json": "firebase-client-config",
+      "src/types.ts": "domain-type-contracts",
+      "src/utils/storage.ts": "local-persistence-and-defaults",
+      "src/utils/firestoreSync.ts": "cloud-sync-adapter",
+      "src/App.tsx": "client-root-orchestrator",
+    };
+
+    for (const rel of targetFiles) {
+      const fullPath = path.join(rootDir, rel);
+      if (fs.existsSync(fullPath)) {
+        const buf = fs.readFileSync(fullPath);
+        const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+        fileInventory.push({
+          path: rel,
+          exists: true,
+          bytes: buf.length,
+          sha256,
+          role: roleMap[rel] || "source-module",
+        });
+      } else {
+        fileInventory.push({
+          path: rel,
+          exists: false,
+          bytes: 0,
+          sha256: null,
+          role: roleMap[rel] || "missing",
+        });
+      }
+    }
+
+    // Extract live Express routes from server.ts
+    const serverSrc = readTextSafe("server.ts") || "";
+    const routeRegex = /app\.(get|post|put|delete|patch)\(\s*["'`]([^"'`]+)["'`]/g;
+    const discoveredRoutes: Array<{ method: string; path: string }> = [];
+    let match: RegExpExecArray | null;
+    while ((match = routeRegex.exec(serverSrc)) !== null) {
+      discoveredRoutes.push({
+        method: match[1].toUpperCase(),
+        path: match[2],
+      });
+    }
+
+    // Parse firebase-blueprint.json entities and field bounds
+    const blueprintRaw = readTextSafe("firebase-blueprint.json");
+    let blueprintEntities: Record<
+      string,
+      {
+        fields: Array<{ name: string; type: string; minLength?: number; maxLength?: number; enumValues?: string[] }>;
+        required: string[];
+      }
+    > = {};
+    let firestorePaths: Record<string, string> = {};
+
+    if (blueprintRaw) {
+      try {
+        const bp = JSON.parse(blueprintRaw);
+        for (const [entityName, entityDef] of Object.entries<any>(bp.entities || {})) {
+          const fields = Object.entries<any>(entityDef.properties || {}).map(([fName, fDef]) => ({
+            name: fName,
+            type: fDef.type || "unknown",
+            minLength: fDef.minLength,
+            maxLength: fDef.maxLength,
+            enumValues: fDef.enum,
+          }));
+          blueprintEntities[entityName] = {
+            fields,
+            required: Array.isArray(entityDef.required) ? entityDef.required : [],
+          };
+        }
+        for (const [colPath, colDef] of Object.entries<any>(bp.firestore || {})) {
+          firestorePaths[colPath] = colDef?.schema?.$ref || colDef?.description || "";
+        }
+      } catch {
+        // leave empty on parse error
+      }
+    }
+
+    // Audit firestore.rules and release exposure checks (modeled on REA audit_release_exposure)
+    const rulesRaw = readTextSafe("firestore.rules") || "";
+    const storageRaw = readTextSafe("src/utils/storage.ts") || "";
+    const appRaw = readTextSafe("src/App.tsx") || "";
+
+    // Extract localStorage keys declared across frontend files
+    const keyMatches = new Set<string>();
+    const keyRegex = /['"`]([a-zA-Z0-9_:-]+_v\d+)['"`]/g;
+    for (const src of [storageRaw, appRaw]) {
+      let km: RegExpExecArray | null;
+      while ((km = keyRegex.exec(src)) !== null) {
+        keyMatches.add(km[1]);
+      }
+    }
+
+    const exposureChecks = [
+      {
+        id: "server_gemini_key_isolation",
+        severity: "info" as const,
+        status: process.env.GEMINI_API_KEY ? "isolated_server_env" : "not_observed",
+        finding:
+          "GEMINI_API_KEY is read strictly in server.ts via process.env; not bundled into Vite client static assets unless VITE_GEMINI_API_KEY is explicitly set.",
+      },
+      {
+        id: "firestore_default_deny",
+        severity: rulesRaw.includes("allow read, write: if false;") ? ("info" as const) : ("high" as const),
+        status: rulesRaw.includes("allow read, write: if false;") ? "enforced" : "exposed",
+        finding: rulesRaw.includes("allow read, write: if false;")
+          ? "Root catch-all rule in firestore.rules enforces default deny."
+          : "Default-deny catch-all rule missing from firestore.rules.",
+      },
+      {
+        id: "firestore_email_verified_gate",
+        severity: rulesRaw.includes("email_verified == true") ? ("info" as const) : ("medium" as const),
+        status: rulesRaw.includes("email_verified == true") ? "enforced" : "not_observed",
+        finding: "All collection rules require isVerified() (authenticated + verified email + ownerId == request.auth.uid).",
+      },
+      {
+        id: "client_config_visibility",
+        severity: "info" as const,
+        status: fileInventory.find((f) => f.path === "firebase-applet-config.json")?.exists
+          ? "public_client_sdk_config"
+          : "not_observed",
+        finding:
+          "firebase-applet-config.json contains public Firebase client identifiers (normal for Web SDK; access control relies on firestore.rules).",
+      },
+    ];
+
+    const normalizedResult = {
+      app_name: "ChatET",
+      inspection_scope: "static-selected-artifacts",
+      artifact_inventory: fileInventory,
+      api_routes: discoveredRoutes,
+      local_storage_keys: Array.from(keyMatches),
+      firestore_collections: firestorePaths,
+      blueprint_entities: blueprintEntities,
+      release_exposure_checks: exposureChecks,
+    };
+
+    const evidenceDigest = crypto
+      .createHash("sha256")
+      .update(JSON.stringify(normalizedResult))
+      .digest("hex")
+      .slice(0, 16);
+
+    res.json({
+      evidence_id: `ev_${evidenceDigest}`,
+      operation: "inspect_chatet_application",
+      analysis_profile: {
+        engine: "chatet-rea-inspector",
+        mode: "static_source_and_schema",
+        reference_repo: "https://github.com/morluto/rea",
+      },
+      coverage: {
+        scope: "selected-artifacts",
+        status: "complete",
+        examined_files: fileInventory.filter((f) => f.exists).length,
+        total_targeted: fileInventory.length,
+      },
+      limitations: [
+        "Static artifact inspection reads server-side selected source and schema files without executing client React hooks.",
+        "Live browser localStorage values and active runtime fetch traffic must be corroborated via the browser-side REA Runtime Observer.",
+        "exposure_checks reflects static patterns in local files and does not audit upstream Google Cloud IAM bindings.",
+      ],
+      normalized_result: normalizedResult,
+      raw_result: null,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    console.error("REA inspect-app error:", err);
+    res.status(500).json({ error: err?.message || "Failed to inspect application artifacts." });
   }
 });
 

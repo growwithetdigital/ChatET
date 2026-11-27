@@ -17,8 +17,15 @@ import {
   Pause,
   Play,
   Globe,
+  ThumbsUp,
+  ThumbsDown,
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight,
+  GitFork,
+  Code2,
 } from 'lucide-react';
-import { Message } from '../types';
+import { ArtifactItem, Message } from '../types';
 import { speakWithWebSpeech, stopActiveSpeech, isWebSpeechSupported } from '../utils/audioPlayer';
 
 interface ChatMessageProps {
@@ -26,12 +33,28 @@ interface ChatMessageProps {
   onClarify?: (text: string) => void;
   onOpenImageStudioWithPrompt?: (prompt: string) => void;
   onMemoryDetected?: (category: string, content: string) => void;
+  onRegenerate?: (messageId: string) => void;
+  onSwitchBranch?: (messageId: string, nextIndex: number) => void;
+  onRateMessage?: (messageId: string, rating: 'up' | 'down' | null) => void;
+  onForkFromMessage?: (messageId: string) => void;
+  onOpenArtifact?: (artifact: ArtifactItem) => void;
+  showTreeControls?: boolean;
+  autoArtifacts?: boolean;
+  isBusyStreaming?: boolean;
 }
 
 export const ChatMessage: React.FC<ChatMessageProps> = ({
   message,
   onClarify,
   onMemoryDetected,
+  onRegenerate,
+  onSwitchBranch,
+  onRateMessage,
+  onForkFromMessage,
+  onOpenArtifact,
+  showTreeControls = true,
+  autoArtifacts = true,
+  isBusyStreaming = false,
 }) => {
   const [copied, setCopied] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -215,6 +238,75 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
     );
   };
 
+  const branches = message.alternatives || [];
+  const activeBranchIdx = message.activeAltIndex ?? (branches.length > 0 ? branches.length - 1 : 0);
+  const currentBranch = branches.length > 0 ? branches[activeBranchIdx] : undefined;
+  const activeRating = currentBranch ? currentBranch.rating ?? message.rating : message.rating;
+
+  const renderMarkdownPre = (preProps: React.HTMLAttributes<HTMLPreElement>) => {
+    const child = React.Children.toArray(preProps.children)[0] as React.ReactElement<any> | undefined;
+    const className = child?.props?.className || '';
+    const langMatch = /language-([a-zA-Z0-9_-]+)/.exec(className);
+    const language = langMatch ? langMatch[1] : 'text';
+    const rawCode =
+      typeof child?.props?.children === 'string'
+        ? child.props.children
+        : Array.isArray(child?.props?.children)
+        ? child.props.children.join('')
+        : '';
+
+    const trimmed = rawCode.replace(/\n$/, '');
+    const isMultiLine = trimmed.includes('\n') || trimmed.length > 80;
+
+    if (!isMultiLine || !autoArtifacts) {
+      return (
+        <pre className="rounded-xl bg-[#040814] border border-sky-500/20 p-3 overflow-x-auto text-xs font-mono text-sky-100">
+          {preProps.children}
+        </pre>
+      );
+    }
+
+    return (
+      <div className="my-3 rounded-xl overflow-hidden border border-sky-500/25 bg-[#040814] not-prose">
+        <div className="px-3 py-1.5 bg-[#081226] border-b border-sky-500/15 flex items-center justify-between text-[11px]">
+          <span className="font-mono text-sky-300 uppercase">{language}</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => navigator.clipboard.writeText(trimmed)}
+              className="px-2 py-0.5 rounded hover:bg-slate-800 text-slate-300 hover:text-white flex items-center gap-1 transition-colors"
+              title="Copy code"
+            >
+              <Copy className="w-3 h-3" />
+              <span>Copy</span>
+            </button>
+            {onOpenArtifact && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenArtifact({
+                    id: `art-${message.id}-${language}`,
+                    title: `${language.toUpperCase()} Artifact`,
+                    language,
+                    code: trimmed,
+                  })
+                }
+                className="px-2 py-0.5 rounded bg-sky-600/90 hover:bg-sky-500 text-white font-medium flex items-center gap-1 transition-colors"
+                title="Open in Open WebUI Artifact Canvas"
+              >
+                <Code2 className="w-3 h-3" />
+                <span>Open Artifact</span>
+              </button>
+            )}
+          </div>
+        </div>
+        <pre className="p-3 overflow-x-auto text-xs font-mono text-sky-100 leading-relaxed">
+          {trimmed}
+        </pre>
+      </div>
+    );
+  };
+
   return (
     <>
       <div
@@ -226,9 +318,12 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
         <div className={`flex items-center gap-2 mb-1.5 px-1 text-xs ${isModel ? 'flex-row' : 'flex-row-reverse'}`}>
           {isModel ? (
             <div className="flex items-center gap-2">
-              <div className="flex items-center justify-center w-5 h-5 rounded-full bg-cyan-950 border border-cyan-400/60 text-cyan-300 font-bold text-[10px] shadow-[0_0_8px_rgba(6,182,212,0.4)]">
-                ET
-              </div>
+              <img
+                src="/assets/aistudio/Gemini_Generated_Image_w89zfpw89zfpw89z_ca745922.jpeg"
+                alt="ChatET"
+                referrerPolicy="no-referrer"
+                className="w-5 h-5 rounded-full object-cover border border-sky-400/60"
+              />
               <span className="font-semibold text-slate-200 tracking-wide">ChatET</span>
             </div>
           ) : (
@@ -239,7 +334,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
               </div>
             </div>
           )}
-          <span className="text-[10px] text-slate-400 font-mono">{formattedTime}</span>
+          <span className="text-[10px] text-slate-400 font-mono tabular-nums">{formattedTime}</span>
 
           {isModel && !message.isStreaming && isWebSpeechSupported() && (
             <button
@@ -271,8 +366,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
         <div
           className={`relative max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3.5 text-sm leading-relaxed ${
             isModel
-              ? 'bg-slate-900/90 text-slate-100 border border-slate-800/80 shadow-[0_4px_24px_rgba(0,0,0,0.3)]'
-              : 'bg-gradient-to-r from-cyan-950/60 to-slate-900 text-slate-100 border border-cyan-500/30'
+              ? 'bg-[#081124]/95 text-slate-100 border border-sky-500/20 shadow-[0_4px_24px_rgba(4,8,20,0.45)]'
+              : 'bg-gradient-to-r from-sky-950/75 to-[#0a152e] text-slate-100 border border-sky-400/30'
           }`}
         >
           {/* User Attachments Display */}
@@ -313,6 +408,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
               <Markdown
                 components={{
                   img: renderMarkdownImage,
+                  pre: renderMarkdownPre,
                 }}
               >
                 {cleanedContent}
@@ -369,14 +465,49 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
             </div>
           )}
 
-          {/* Advisor Controls & 7 Rules Stamp */}
+          {/* Open-Assistant Tree Controls, RLHF Feedback & Open WebUI Actions */}
           {isModel && !message.isStreaming && (
-            <div className="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between gap-3 text-xs text-slate-400 flex-wrap">
+            <div className="mt-3 pt-2.5 border-t border-sky-500/15 flex items-center justify-between gap-3 text-xs text-slate-400 flex-wrap">
               <div className="flex items-center gap-2 text-xs text-slate-400">
-                <span className="inline-flex items-center gap-1 text-[11px] text-cyan-400/90 font-mono">
-                  <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
-                  7 Rules Verified
+                <span className="inline-flex items-center gap-1 text-[11px] text-sky-400/90 font-mono">
+                  <ShieldCheck className="w-3.5 h-3.5 text-sky-400" />
+                  7 Rules
                 </span>
+
+                {showTreeControls && branches.length > 1 && onSwitchBranch && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <div className="inline-flex items-center gap-0.5 font-mono tabular-nums text-[11px] text-slate-300">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSwitchBranch(
+                            message.id,
+                            (activeBranchIdx - 1 + branches.length) % branches.length
+                          )
+                        }
+                        className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-sky-300 transition-colors"
+                        title="Previous branch response"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-1">
+                        {activeBranchIdx + 1} / {branches.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSwitchBranch(message.id, (activeBranchIdx + 1) % branches.length)
+                        }
+                        className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-sky-300 transition-colors"
+                        title="Next branch response"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </>
+                )}
+
                 {message.sources && message.sources.length > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -387,16 +518,78 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1 flex-wrap">
+                {/* RLHF Thumbs Up / Down (Open-Assistant) */}
+                {showTreeControls && onRateMessage && (
+                  <div className="inline-flex items-center gap-0.5 mr-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onRateMessage(message.id, activeRating === 'up' ? null : 'up')
+                      }
+                      className={`p-1 rounded transition-colors ${
+                        activeRating === 'up'
+                          ? 'text-emerald-400 bg-emerald-950/60'
+                          : 'hover:bg-slate-800 hover:text-emerald-300'
+                      }`}
+                      title="Open-Assistant RLHF: Helpful response"
+                    >
+                      <ThumbsUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onRateMessage(message.id, activeRating === 'down' ? null : 'down')
+                      }
+                      className={`p-1 rounded transition-colors ${
+                        activeRating === 'down'
+                          ? 'text-rose-400 bg-rose-950/60'
+                          : 'hover:bg-slate-800 hover:text-rose-300'
+                      }`}
+                      title="Open-Assistant RLHF: Needs improvement"
+                    >
+                      <ThumbsDown className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Regenerate Alternative Branch (Open-Assistant Tree) */}
+                {showTreeControls && onRegenerate && (
+                  <button
+                    type="button"
+                    disabled={isBusyStreaming}
+                    onClick={() => onRegenerate(message.id)}
+                    className="p-1 px-1.5 rounded hover:bg-slate-800 hover:text-sky-300 transition-colors flex items-center gap-1 text-[11px] disabled:opacity-40"
+                    title="Regenerate as new Open-Assistant branch"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span className="text-[10px] hidden sm:inline">Regenerate</span>
+                  </button>
+                )}
+
+                {/* Fork Thread From Message (Open-Assistant Tree) */}
+                {showTreeControls && onForkFromMessage && (
+                  <button
+                    type="button"
+                    disabled={isBusyStreaming}
+                    onClick={() => onForkFromMessage(message.id)}
+                    className="p-1 px-1.5 rounded hover:bg-slate-800 hover:text-sky-300 transition-colors flex items-center gap-1 text-[11px] disabled:opacity-40"
+                    title="Fork new conversation branch from here"
+                  >
+                    <GitFork className="w-3 h-3" />
+                    <span className="text-[10px] hidden sm:inline">Fork</span>
+                  </button>
+                )}
+
                 {isWebSpeechSupported() && (
                   <div className="inline-flex items-center gap-1">
                     <button
                       type="button"
                       onClick={handleToggleSpeak}
-                      className={`p-1 px-2 rounded transition-colors flex items-center gap-1 text-[11px] ${
+                      className={`p-1 px-1.5 rounded transition-colors flex items-center gap-1 text-[11px] ${
                         isSpeaking
-                          ? 'bg-cyan-950 text-cyan-300 border border-cyan-600/50'
-                          : 'hover:bg-slate-800 hover:text-cyan-300'
+                          ? 'bg-sky-950 text-sky-300 border border-sky-600/50'
+                          : 'hover:bg-slate-800 hover:text-sky-300'
                       }`}
                       title={
                         isSpeaking
@@ -406,13 +599,13 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                     >
                       {isSpeaking ? (
                         <>
-                          <Square className="w-3 h-3 fill-current text-cyan-400" />
+                          <Square className="w-3 h-3 fill-current text-sky-400" />
                           <span className="text-[10px] font-medium">Stop</span>
                         </>
                       ) : (
                         <>
                           <Volume2 className="w-3.5 h-3.5" />
-                          <span className="text-[10px]">Listen</span>
+                          <span className="text-[10px] hidden sm:inline">Listen</span>
                         </>
                       )}
                     </button>
@@ -421,7 +614,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                       <button
                         type="button"
                         onClick={handleTogglePause}
-                        className="p-1 px-2 rounded bg-slate-800/90 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition-colors flex items-center gap-1 text-[11px]"
+                        className="p-1 px-2 rounded bg-slate-800/90 hover:bg-slate-700 text-sky-300 border border-slate-700 transition-colors flex items-center gap-1 text-[11px]"
                         title={isPaused ? 'Resume audio playback' : 'Pause audio playback'}
                       >
                         {isPaused ? (
@@ -443,8 +636,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                 <button
                   type="button"
                   onClick={handleCopy}
-                  className="p-1 rounded hover:bg-slate-800 hover:text-slate-200 transition-colors flex items-center gap-1 text-[11px]"
-                  title="Copy counsel text"
+                  className="p-1 px-1.5 rounded hover:bg-slate-800 hover:text-slate-200 transition-colors flex items-center gap-1 text-[11px]"
+                  title="Copy response text"
                 >
                   {copied ? (
                     <>
@@ -454,7 +647,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                   ) : (
                     <>
                       <Copy className="w-3 h-3" />
-                      <span className="text-[10px]">Copy</span>
+                      <span className="text-[10px] hidden sm:inline">Copy</span>
                     </>
                   )}
                 </button>
@@ -463,7 +656,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                   <button
                     type="button"
                     onClick={() => onClarify("Could you drill deeper into the specific tradeoffs and missing variables here?")}
-                    className="p-1 rounded hover:bg-slate-800 hover:text-cyan-300 transition-colors flex items-center gap-1 text-[11px]"
+                    className="p-1 px-1.5 rounded hover:bg-slate-800 hover:text-sky-300 transition-colors flex items-center gap-1 text-[11px]"
                     title="Prompt follow-up depth"
                   >
                     <CornerDownRight className="w-3 h-3" />

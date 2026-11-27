@@ -3,7 +3,6 @@ import {
   Menu,
   Send,
   Square,
-  ChevronRight,
   Plus,
   Paperclip,
   FileUp,
@@ -13,7 +12,18 @@ import {
   Sun,
   Moon,
   BookOpen,
-  Settings2,
+  LayoutGrid,
+  ChevronDown,
+  Layers,
+  Wand2,
+  Film,
+  Terminal,
+  Brain,
+  Download,
+  Sparkles,
+  ArrowLeft,
+  SlidersHorizontal,
+  GitFork,
 } from 'lucide-react';
 import {
   Message,
@@ -23,21 +33,26 @@ import {
   CustomET,
   MemoryItem,
   GroundingSource,
+  SamplingValves,
+  ArtifactItem,
+  MessageAlternative,
 } from './types';
 import { TAILORED_PROMPTS } from './data/constants';
-import { EtDigitalLogo } from './components/EtDigitalLogo';
-import { EricHaloAvatar } from './components/EricHaloAvatar';
 import { ChatMessage } from './components/ChatMessage';
 import { SidebarThreads, WorkspaceTab } from './components/SidebarThreads';
 import { FileAttachmentBar } from './components/FileAttachmentBar';
 import { ImageStudioModal } from './components/ImageStudioModal';
 import { VideoStudioModal } from './components/VideoStudioModal';
+import { ReaInspectorModal } from './components/ReaInspectorModal';
 import { CustomEtModal } from './components/CustomEtModal';
 import { CustomEtSelector } from './components/CustomEtSelector';
 import { MemoryBankModal } from './components/MemoryBankModal';
 import { VoiceAdvisorModal } from './components/VoiceAdvisorModal';
-import { PromptLibraryView } from './components/PromptLibraryView';
+import { PromptLibraryView, PROMPT_LIBRARY_ITEMS } from './components/PromptLibraryView';
 import { CustomEtsView } from './components/CustomEtsView';
+import { ArtifactPanel } from './components/ArtifactPanel';
+import { ValvesModal, DEFAULT_SAMPLING_VALVES } from './components/ValvesModal';
+import { installReaNetworkObserver } from './utils/reaEngine';
 import {
   getCustomETs,
   saveCustomETs,
@@ -67,6 +82,7 @@ import { streamChatDirectFallback, getLivePacificTimeString } from './utils/clie
 
 const STORAGE_KEY = 'eric_ai_threads_v1';
 const THEME_STORAGE_KEY = 'chat_et_theme_v1';
+const VALVES_STORAGE_KEY = 'chat_et_valves_v1';
 
 export default function App() {
   // Light / Dark Theme state
@@ -146,6 +162,31 @@ export default function App() {
   const [isMemoryBankModalOpen, setIsMemoryBankModalOpen] = useState(false);
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
 
+  // Open WebUI Valves, Artifact Canvas & Slash Palette state
+  const [valves, setValves] = useState<SamplingValves>(() => {
+    try {
+      const saved = localStorage.getItem(VALVES_STORAGE_KEY);
+      if (saved) {
+        return { ...DEFAULT_SAMPLING_VALVES, ...JSON.parse(saved) };
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_SAMPLING_VALVES;
+  });
+  const [valvesModalOpen, setValvesModalOpen] = useState(false);
+  const [activeArtifact, setActiveArtifact] = useState<ArtifactItem | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [heroImgError, setHeroImgError] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VALVES_STORAGE_KEY, JSON.stringify(valves));
+    } catch {
+      // ignore
+    }
+  }, [valves]);
+
   // Chat & Grounding state
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
@@ -161,13 +202,48 @@ export default function App() {
   const [imageStudioPrompt, setImageStudioPrompt] = useState('');
   const [videoStudioOpen, setVideoStudioOpen] = useState(false);
   const [videoStudioPrompt, setVideoStudioPrompt] = useState('');
+  const [videoReferenceImage, setVideoReferenceImage] = useState<string | null>(null);
+  const [voiceScriptSeed, setVoiceScriptSeed] = useState('');
+  const [reaInspectorOpen, setReaInspectorOpen] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [composerMenuOpen, setComposerMenuOpen] = useState(false);
 
   const fileTriggerRef = useRef<(() => void) | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dictationRecRef = useRef<any>(null);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
+  const composerMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setToolsMenuOpen(false);
+      }
+      if (composerMenuRef.current && !composerMenuRef.current.contains(e.target as Node)) {
+        setComposerMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setToolsMenuOpen(false);
+        setComposerMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, []);
+
+  // Install passive REA runtime network observer (modeled on morluto/rea)
+  useEffect(() => {
+    installReaNetworkObserver();
+  }, []);
 
   // Track Firebase Authentication state
   useEffect(() => {
@@ -462,6 +538,7 @@ export default function App() {
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
     if (!SpeechRecognitionAPI) {
+      setVoiceScriptSeed('');
       setIsVoiceModalOpen(true);
       return;
     }
@@ -493,6 +570,7 @@ export default function App() {
       dictationRecRef.current = rec;
       setIsDictating(true);
     } catch {
+      setVoiceScriptSeed('');
       setIsVoiceModalOpen(true);
     }
   };
@@ -701,6 +779,11 @@ export default function App() {
       }));
 
       let usedDirectFallback = false;
+      const samplingPayload = {
+        temperature: valves.temperature,
+        topP: valves.topP,
+        maxOutputTokens: valves.maxOutputTokens,
+      };
 
       try {
         const response = await fetch('/api/chat/stream', {
@@ -715,6 +798,7 @@ export default function App() {
             isVoiceMode,
             customEt: customEtPayload,
             memoryItems: memoryPayload,
+            samplingParams: samplingPayload,
             clientLocalTime: getLivePacificTimeString(),
           }),
           signal: controller.signal,
@@ -776,6 +860,7 @@ export default function App() {
                 isVoiceMode,
                 customEt: customEtPayload,
                 memoryItems: memoryPayload,
+                samplingParams: samplingPayload,
                 clientLocalTime: getLivePacificTimeString(),
               }),
               signal: controller.signal,
@@ -802,6 +887,7 @@ export default function App() {
               isVoiceMode,
               customEt: customEtPayload,
               memoryItems: memoryPayload,
+              samplingParams: samplingPayload,
               onChunk: (textDelta, sourcesUpdate) => {
                 applyStreamUpdate(textDelta, sourcesUpdate);
               },
@@ -814,11 +900,24 @@ export default function App() {
 
       void usedDirectFallback;
 
+      const finalContent = accumulatedText || 'Analysis complete.';
+      const initialAlt: MessageAlternative = {
+        id: modelMsgId,
+        content: finalContent,
+        timestamp: placeholderModelMessage.timestamp,
+        sources: latestSources,
+        rating: null,
+        samplingParams: samplingPayload,
+      };
+
       const finalizedModelMsg: Message = {
         ...placeholderModelMessage,
-        content: accumulatedText || 'Analysis complete.',
+        content: finalContent,
         sources: latestSources,
         isStreaming: false,
+        samplingParams: samplingPayload,
+        alternatives: [initialAlt],
+        activeAltIndex: 0,
       };
 
       setThreads((prev) =>
@@ -873,7 +972,444 @@ export default function App() {
     }
   };
 
+  // LAION Open-Assistant: RLHF preference thumbs feedback
+  const handleRateMessage = (messageId: string, rating: 'up' | 'down' | null) => {
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== activeThread.id) return t;
+        const msgs = t.messages.map((m) => {
+          if (m.id !== messageId) return m;
+          const alts = m.alternatives ? [...m.alternatives] : [];
+          const activeIdx = m.activeAltIndex ?? Math.max(0, alts.length - 1);
+          if (alts[activeIdx]) {
+            alts[activeIdx] = { ...alts[activeIdx], rating };
+          }
+          return {
+            ...m,
+            rating,
+            alternatives: alts.length > 0 ? alts : m.alternatives,
+          };
+        });
+        return { ...t, messages: msgs };
+      })
+    );
+  };
+
+  // LAION Open-Assistant: Navigate between alternative response branches (< 1 / N >)
+  const handleSwitchBranch = (messageId: string, nextIndex: number) => {
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== activeThread.id) return t;
+        const msgs = t.messages.map((m) => {
+          if (m.id !== messageId || !m.alternatives || !m.alternatives[nextIndex]) return m;
+          const chosen = m.alternatives[nextIndex];
+          return {
+            ...m,
+            content: chosen.content,
+            sources: chosen.sources,
+            rating: chosen.rating ?? null,
+            activeAltIndex: nextIndex,
+          };
+        });
+        return { ...t, messages: msgs };
+      })
+    );
+  };
+
+  // LAION Open-Assistant: Fork conversation tree up to selected message into a new thread
+  const handleForkFromMessage = (messageId: string) => {
+    const idx = activeThread.messages.findIndex((m) => m.id === messageId);
+    if (idx < 0) return;
+
+    const forkedMessages = activeThread.messages.slice(0, idx + 1).map((m) => ({
+      ...m,
+      isStreaming: false,
+    }));
+
+    const forkedThread: Thread = {
+      id: `thread-fork-${Date.now()}`,
+      title: `Fork: ${activeThread.title.slice(0, 34)}`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      focusArea: activeThread.focusArea,
+      customEtId: activeThread.customEtId,
+      messages: forkedMessages,
+    };
+
+    setThreads((prev) => [forkedThread, ...prev]);
+    setActiveThreadId(forkedThread.id);
+    setActiveTab('chat');
+    saveThreadToFirestore(forkedThread).then(() => {
+      forkedMessages.forEach((m) => saveMessageToFirestore(forkedThread.id, m));
+    });
+    setNoticeBanner('Forked conversation branch into a new thread.');
+    setTimeout(() => setNoticeBanner(null), 3200);
+  };
+
+  // LAION Open-Assistant: Regenerate message as a new alternative branch
+  const handleRegenerateMessage = async (messageId: string) => {
+    if (isStreaming) return;
+    const modelIdx = activeThread.messages.findIndex((m) => m.id === messageId);
+    if (modelIdx < 0) return;
+
+    let userIdx = -1;
+    for (let i = modelIdx - 1; i >= 0; i--) {
+      if (activeThread.messages[i].role === 'user') {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) return;
+
+    const userMsg = activeThread.messages[userIdx];
+    const targetMsg = activeThread.messages[modelIdx];
+    const targetThreadId = activeThread.id;
+
+    const existingBranches: MessageAlternative[] =
+      targetMsg.alternatives && targetMsg.alternatives.length > 0
+        ? [...targetMsg.alternatives]
+        : [
+            {
+              id: targetMsg.id,
+              content: targetMsg.content,
+              timestamp: targetMsg.timestamp,
+              sources: targetMsg.sources,
+              rating: targetMsg.rating ?? null,
+              samplingParams: targetMsg.samplingParams,
+            },
+          ];
+
+    const bumpedTemp = Math.min(1.4, Number((valves.temperature + 0.15).toFixed(2)));
+    const branchSampling = {
+      temperature: bumpedTemp,
+      topP: valves.topP,
+      maxOutputTokens: valves.maxOutputTokens,
+    };
+
+    const newBranchId = `alt-${Date.now()}`;
+    const newIndex = existingBranches.length;
+    const seedBranches: MessageAlternative[] = [
+      ...existingBranches,
+      {
+        id: newBranchId,
+        content: '',
+        timestamp: Date.now(),
+        rating: null,
+        samplingParams: branchSampling,
+      },
+    ];
+
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== targetThreadId) return t;
+        const msgs = [...t.messages];
+        msgs[modelIdx] = {
+          ...msgs[modelIdx],
+          content: '',
+          sources: undefined,
+          rating: null,
+          isStreaming: true,
+          alternatives: seedBranches,
+          activeAltIndex: newIndex,
+        };
+        return { ...t, messages: msgs };
+      })
+    );
+
+    setIsStreaming(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    let accumulatedText = '';
+    let latestSources: GroundingSource[] | undefined = undefined;
+
+    const applyBranchUpdate = (textDelta: string, sourcesUpdate?: GroundingSource[]) => {
+      if (textDelta) accumulatedText += textDelta;
+      if (Array.isArray(sourcesUpdate) && sourcesUpdate.length > 0) {
+        latestSources = sourcesUpdate;
+      }
+      if (textDelta || sourcesUpdate) {
+        setThreads((prev) =>
+          prev.map((t) => {
+            if (t.id !== targetThreadId) return t;
+            const msgs = [...t.messages];
+            const curr = msgs[modelIdx];
+            if (!curr) return t;
+            const alts = curr.alternatives ? [...curr.alternatives] : [...seedBranches];
+            if (alts[newIndex]) {
+              alts[newIndex] = {
+                ...alts[newIndex],
+                content: accumulatedText,
+                sources: latestSources,
+              };
+            }
+            msgs[modelIdx] = {
+              ...curr,
+              content: accumulatedText,
+              sources: latestSources,
+              alternatives: alts,
+              activeAltIndex: newIndex,
+            };
+            return { ...t, messages: msgs };
+          })
+        );
+      }
+    };
+
+    try {
+      const messagesHistory = activeThread.messages.slice(0, userIdx).map((m) => ({
+        role: m.role,
+        content: m.content,
+        attachments: m.attachments,
+      }));
+
+      const effectiveCustomEt = customEts.find((et) => et.id === activeEtId);
+      const effectiveLens = effectiveCustomEt?.focusArea || activeLens || 'all';
+      const customEtPayload = effectiveCustomEt
+        ? {
+            name: effectiveCustomEt.name,
+            tagline: effectiveCustomEt.tagline,
+            instructions: effectiveCustomEt.instructions,
+            files: effectiveCustomEt.files,
+          }
+        : undefined;
+      const memoryPayload = memoryItems.map((m) => ({
+        id: m.id,
+        category: m.category,
+        content: m.content,
+      }));
+
+      try {
+        const response = await fetch('/api/chat/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: messagesHistory,
+            currentPrompt: userMsg.content,
+            focusArea: effectiveLens,
+            attachments: userMsg.attachments || [],
+            useWebSearch,
+            isVoiceMode: false,
+            customEt: customEtPayload,
+            memoryItems: memoryPayload,
+            samplingParams: branchSampling,
+            clientLocalTime: getLivePacificTimeString(),
+          }),
+          signal: controller.signal,
+        });
+
+        if (!response.ok || !response.body) {
+          throw new Error(`Server status ${response.status}`);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const lines = decoder.decode(value, { stream: true }).split('\n');
+          for (const line of lines) {
+            if (line.startsWith('data: ')) {
+              const jsonStr = line.replace('data: ', '').trim();
+              if (!jsonStr) continue;
+              try {
+                const parsed = JSON.parse(jsonStr);
+                applyBranchUpdate(parsed.text || '', parsed.sources);
+              } catch {
+                // ignore malformed SSE chunk
+              }
+            }
+          }
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') throw err;
+        if (!accumulatedText) {
+          await streamChatDirectFallback({
+            messages: messagesHistory,
+            currentPrompt: userMsg.content,
+            focusArea: effectiveLens,
+            attachments: userMsg.attachments || [],
+            useWebSearch,
+            isVoiceMode: false,
+            customEt: customEtPayload,
+            memoryItems: memoryPayload,
+            samplingParams: branchSampling,
+            onChunk: (d, s) => applyBranchUpdate(d, s),
+          });
+        }
+      }
+
+      const finalText = accumulatedText || 'Alternative branch generation complete.';
+      let finalizedMsg: Message | null = null;
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.id !== targetThreadId) return t;
+          const msgs = [...t.messages];
+          const curr = msgs[modelIdx];
+          if (!curr) return t;
+          const alts = curr.alternatives ? [...curr.alternatives] : [...seedBranches];
+          if (alts[newIndex]) {
+            alts[newIndex] = {
+              ...alts[newIndex],
+              content: finalText,
+              sources: latestSources,
+            };
+          }
+          finalizedMsg = {
+            ...curr,
+            content: finalText,
+            sources: latestSources,
+            isStreaming: false,
+            alternatives: alts,
+            activeAltIndex: newIndex,
+          };
+          msgs[modelIdx] = finalizedMsg;
+          return { ...t, messages: msgs };
+        })
+      );
+
+      if (finalizedMsg) {
+        saveMessageToFirestore(targetThreadId, finalizedMsg);
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setNoticeBanner(`Could not regenerate alternative branch: ${err?.message || 'Retry shortly.'}`);
+        setTimeout(() => setNoticeBanner(null), 4000);
+      }
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.id !== targetThreadId) return t;
+          const msgs = [...t.messages];
+          if (msgs[modelIdx]) {
+            msgs[modelIdx] = { ...msgs[modelIdx], isStreaming: false };
+          }
+          return { ...t, messages: msgs };
+        })
+      );
+    } finally {
+      setIsStreaming(false);
+      abortControllerRef.current = null;
+    }
+  };
+
+  // Open WebUI Slash Command Palette options when input starts with '/'
+  interface SlashOption {
+    command: string;
+    title: string;
+    subtitle: string;
+    run: () => void;
+  }
+
+  const slashQuery = input.startsWith('/') && !input.includes('\n') ? input.slice(1).toLowerCase() : null;
+
+  const builtInSlashCommands: SlashOption[] = [
+    {
+      command: '/valves',
+      title: 'Model Valves & Sampling Controls',
+      subtitle: `Temp ${valves.temperature} · Top-P ${valves.topP} · Max ${valves.maxOutputTokens}`,
+      run: () => {
+        setInput('');
+        setValvesModalOpen(true);
+      },
+    },
+    {
+      command: '/rea',
+      title: 'Open REA Data Inspector',
+      subtitle: 'morluto/rea state & JoasASantos REA-Prompts',
+      run: () => {
+        setInput('');
+        setReaInspectorOpen(true);
+      },
+    },
+    {
+      command: '/visual',
+      title: 'Launch Image Studio (Open-Gen)',
+      subtitle: 'Flux/SDXL image synthesis, img2img & Etsy POD studio',
+      run: () => {
+        setInput('');
+        setImageStudioPrompt('');
+        setImageStudioOpen(true);
+      },
+    },
+    {
+      command: '/video',
+      title: 'Launch Video Studio (Open-Gen)',
+      subtitle: 'Wan2.1 & VideoX motion generation + WebM export',
+      run: () => {
+        setInput('');
+        setVideoReferenceImage(null);
+        setVideoStudioPrompt('');
+        setVideoStudioOpen(true);
+      },
+    },
+    {
+      command: '/memory',
+      title: 'Open Memory Bank',
+      subtitle: `${memoryItems.length} persistent personal & business facts`,
+      run: () => {
+        setInput('');
+        setIsMemoryBankModalOpen(true);
+      },
+    },
+    {
+      command: '/prompts',
+      title: 'Browse Full Prompt Library',
+      subtitle: `${PROMPT_LIBRARY_ITEMS.length} curated playbooks`,
+      run: () => {
+        setInput('');
+        setActiveTab('prompts');
+      },
+    },
+  ];
+
+  const promptSlashCommands: SlashOption[] = PROMPT_LIBRARY_ITEMS.map((item) => ({
+    command: `/${item.id.replace(/^pl-/, '')}`,
+    title: item.title,
+    subtitle: item.categoryLabel,
+    run: () => {
+      if (item.recommendedEtId) {
+        handleSelectEt(item.recommendedEtId);
+      }
+      if (item.requiresWebSearch) {
+        setUseWebSearch(true);
+      }
+      setInput(item.prompt);
+      setTimeout(() => textareaRef.current?.focus(), 20);
+    },
+  }));
+
+  const slashCommands: SlashOption[] =
+    slashQuery !== null
+      ? [...builtInSlashCommands, ...promptSlashCommands]
+          .filter(
+            (opt) =>
+              opt.command.toLowerCase().includes(`/${slashQuery}`) ||
+              opt.title.toLowerCase().includes(slashQuery) ||
+              opt.subtitle.toLowerCase().includes(slashQuery)
+          )
+          .slice(0, 6)
+      : [];
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashCommands.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashIndex((prev) => (prev + 1) % slashCommands.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashIndex((prev) => (prev - 1 + slashCommands.length) % slashCommands.length);
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        e.preventDefault();
+        const picked = slashCommands[Math.min(slashIndex, slashCommands.length - 1)];
+        picked?.run();
+        setSlashIndex(0);
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSendMessage();
@@ -902,8 +1438,40 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  // LAION Open-Assistant: Export conversation tree with alternative branches & RLHF ratings (.jsonl)
+  const handleExportRlhfTree = () => {
+    if (activeThread.messages.length === 0) return;
+    const lines = activeThread.messages.map((m, idx) =>
+      JSON.stringify({
+        message_tree_id: activeThread.id,
+        message_id: m.id,
+        parent_id: idx > 0 ? activeThread.messages[idx - 1].id : null,
+        role: m.role === 'model' ? 'assistant' : 'prompter',
+        text: m.content,
+        created_at: new Date(m.timestamp).toISOString(),
+        rlhf_rating: m.rating ?? null,
+        sampling_params: m.samplingParams ?? null,
+        active_branch_index: m.activeAltIndex ?? 0,
+        branches: (m.alternatives || []).map((alt) => ({
+          id: alt.id,
+          text: alt.content,
+          rlhf_rating: alt.rating ?? null,
+          sampling_params: alt.samplingParams ?? null,
+        })),
+      })
+    );
+
+    const blob = new Blob([lines.join('\n')], { type: 'application/x-ndjson;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `chatet-tree-${activeThread.title.toLowerCase().replace(/[^a-z0-9]/g, '-')}.jsonl`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
-    <div className="flex h-screen w-full bg-[#080d14] text-slate-100 overflow-hidden font-sans">
+    <div className="flex h-screen w-full chatet-cosmic-bg text-slate-100 overflow-hidden font-sans">
       {/* Sidebar Drawer / Menu */}
       <SidebarThreads
         threads={threads}
@@ -935,11 +1503,22 @@ export default function App() {
           setImageStudioOpen(true);
         }}
         onOpenVideoStudio={() => {
+          setVideoReferenceImage(null);
           setVideoStudioPrompt('');
           setVideoStudioOpen(true);
         }}
-        onOpenVoiceMode={() => setIsVoiceModalOpen(true)}
+        onOpenReaInspector={() => setReaInspectorOpen(true)}
+        onOpenVoiceMode={() => {
+          setVoiceScriptSeed('');
+          setIsVoiceModalOpen(true);
+        }}
+        onOpenValves={() => setValvesModalOpen(true)}
         onExportTranscript={handleExportTranscript}
+        onExportRlhfTree={handleExportRlhfTree}
+        onRunSuggestion={(promptText) => {
+          setActiveTab('chat');
+          handleSendMessage(promptText);
+        }}
         memoryCount={memoryItems.length}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -950,10 +1529,10 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-72 relative h-full">
-        {/* Clean 3-Zone Top Navigation Bar */}
-        <header className="h-14 px-4 sm:px-6 border-b border-slate-800/80 bg-[#090e17]/90 backdrop-blur-md flex items-center justify-between z-20 flex-shrink-0">
-          {/* Zone 1: Menu Trigger + Brand Mark + Active ET Selector */}
-          <div className="flex items-center gap-3">
+        {/* Clean Minimal Gemini-Style Header */}
+        <header className="h-14 px-4 sm:px-6 bg-[#040814]/90 border-b border-sky-500/15 backdrop-blur-md flex items-center justify-between z-20 flex-shrink-0">
+          {/* Left: Mobile Menu + Brand + Model/ET Switcher */}
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               onClick={() => setSidebarOpen(true)}
               className="lg:hidden p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
@@ -964,9 +1543,9 @@ export default function App() {
 
             <button
               onClick={() => setActiveTab('chat')}
-              className="font-heading font-extrabold text-base tracking-tight text-white hidden sm:inline-block"
+              className="font-heading font-extrabold text-base tracking-tight text-white hidden sm:inline-block shrink-0 whitespace-nowrap"
             >
-              Chat<span className="text-cyan-400">ET</span>
+              Chat<span className="text-sky-400">ET</span>
             </button>
 
             <CustomEtSelector
@@ -985,93 +1564,192 @@ export default function App() {
                 setIsCustomEtModalOpen(true);
               }}
             />
+
+            {activeTab !== 'chat' && (
+              <button
+                onClick={() => setActiveTab('chat')}
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-900 transition-colors whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Chat</span>
+              </button>
+            )}
           </div>
 
-          {/* Zone 2: Clean Workspace Navigation Tabs */}
-          <nav className="hidden md:flex items-center gap-1 p-1 rounded-xl bg-slate-900/90 border border-slate-800/80">
-            <button
-              onClick={() => setActiveTab('chat')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                activeTab === 'chat'
-                  ? 'bg-cyan-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Chat
-            </button>
-            <button
-              onClick={() => setActiveTab('prompts')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                activeTab === 'prompts'
-                  ? 'bg-cyan-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Prompt Library
-            </button>
-            <button
-              onClick={() => setActiveTab('custom_ets')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                activeTab === 'custom_ets'
-                  ? 'bg-cyan-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Custom ETs
-            </button>
-            <button
-              onClick={() => {
-                setImageStudioPrompt('');
-                setImageStudioOpen(true);
-              }}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap text-slate-400 hover:text-white transition-colors"
-            >
-              Visual Studio
-            </button>
-            <button
-              onClick={() => {
-                setVideoStudioPrompt('');
-                setVideoStudioOpen(true);
-              }}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap text-slate-400 hover:text-white transition-colors"
-            >
-              Video Studio
-            </button>
-            <button
-              onClick={() => setIsMemoryBankModalOpen(true)}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap text-slate-400 hover:text-white transition-colors"
-            >
-              Memory ({memoryItems.length})
-            </button>
-          </nav>
-
-          {/* Zone 3: Essential Right Actions (Voice Mode, Theme Toggle, New Chat) */}
+          {/* Right: Clean Tools Dropdown + Theme Toggle + New Chat */}
           <div className="flex items-center gap-2">
-            {/* Mobile Prompt Library Tab Trigger */}
-            <button
-              onClick={() => setActiveTab(activeTab === 'prompts' ? 'chat' : 'prompts')}
-              className={`md:hidden p-2 rounded-lg border text-xs transition-colors ${
-                activeTab === 'prompts'
-                  ? 'bg-cyan-950 text-cyan-300 border-cyan-500/50'
-                  : 'text-slate-400 border-slate-800 hover:text-white'
-              }`}
-              title="Prompt Library"
-            >
-              <BookOpen className="w-4 h-4" />
-            </button>
+            {/* Consolidated Tools Dropdown */}
+            <div className="relative" ref={toolsMenuRef}>
+              <button
+                type="button"
+                onClick={() => setToolsMenuOpen((prev) => !prev)}
+                className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  toolsMenuOpen
+                    ? 'bg-slate-800 text-white border-cyan-500/50'
+                    : 'bg-slate-900/90 hover:bg-slate-800 text-slate-300 border-slate-800'
+                }`}
+                title="Open Tools, Prompt Library, Studios & Data Inspector"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 text-cyan-400" />
+                <span className="hidden sm:inline">Tools</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                    toolsMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
 
-            <button
-              onClick={() => setIsVoiceModalOpen(true)}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs font-medium text-cyan-300 border border-slate-800 transition-colors flex items-center gap-1.5 whitespace-nowrap"
-              title="Live Voice Mode"
-            >
-              <Radio className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="hidden sm:inline">Voice</span>
-            </button>
+              {toolsMenuOpen && (
+                <div className="absolute right-0 top-full mt-2 w-64 rounded-2xl bg-[#0d1522] border border-slate-700/90 shadow-[0_12px_36px_rgba(0,0,0,0.55)] py-1.5 z-50 text-xs text-slate-200">
+                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Workspace &amp; Prompts
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('prompts');
+                      setToolsMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 hover:bg-slate-800/80 flex items-center justify-between text-left transition-colors"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <BookOpen className="w-4 h-4 text-cyan-400" />
+                      <span>Prompt Library</span>
+                    </span>
+                    <span className="text-[11px] text-slate-500">{PROMPT_LIBRARY_ITEMS.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('custom_ets');
+                      setToolsMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 hover:bg-slate-800/80 flex items-center justify-between text-left transition-colors"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Layers className="w-4 h-4 text-cyan-400" />
+                      <span>Custom ETs</span>
+                    </span>
+                    <span className="text-[11px] text-slate-500">{customEts.length}</span>
+                  </button>
+
+                  <div className="my-1 border-t border-slate-800/80" />
+                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Studios &amp; Inspector
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImageStudioPrompt('');
+                      setImageStudioOpen(true);
+                      setToolsMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 hover:bg-slate-800/80 flex items-center gap-2.5 text-left transition-colors"
+                  >
+                    <Wand2 className="w-4 h-4 text-cyan-400" />
+                    <span>Image Studio (Open-Gen)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVideoReferenceImage(null);
+                      setVideoStudioPrompt('');
+                      setVideoStudioOpen(true);
+                      setToolsMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 hover:bg-slate-800/80 flex items-center gap-2.5 text-left transition-colors"
+                  >
+                    <Film className="w-4 h-4 text-cyan-400" />
+                    <span>Video Studio (Open-Gen)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReaInspectorOpen(true);
+                      setToolsMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 hover:bg-slate-800/80 flex items-center gap-2.5 text-left transition-colors"
+                  >
+                    <Terminal className="w-4 h-4 text-emerald-400" />
+                    <span>Data Inspector (REA)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMemoryBankModalOpen(true);
+                      setToolsMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 hover:bg-slate-800/80 flex items-center justify-between text-left transition-colors"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Brain className="w-4 h-4 text-cyan-400" />
+                      <span>Memory Bank</span>
+                    </span>
+                    <span className="text-[11px] text-slate-500">{memoryItems.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceScriptSeed('');
+                      setIsVoiceModalOpen(true);
+                      setToolsMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 hover:bg-slate-800/80 flex items-center gap-2.5 text-left transition-colors"
+                  >
+                    <Radio className="w-4 h-4 text-sky-400" />
+                    <span>Voice Studio &amp; Clone</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setValvesModalOpen(true);
+                      setToolsMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-2 hover:bg-slate-800/80 flex items-center justify-between text-left transition-colors"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <SlidersHorizontal className="w-4 h-4 text-sky-400" />
+                      <span>Valves &amp; Sampling</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-500">
+                      T:{valves.temperature}
+                    </span>
+                  </button>
+
+                  {activeThread.messages.length > 0 && (
+                    <>
+                      <div className="my-1 border-t border-slate-800/80" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleExportTranscript();
+                          setToolsMenuOpen(false);
+                        }}
+                        className="w-full px-3 py-2 hover:bg-slate-800/80 flex items-center gap-2.5 text-left transition-colors"
+                      >
+                        <Download className="w-4 h-4 text-slate-400" />
+                        <span>Export Transcript (.md)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleExportRlhfTree();
+                          setToolsMenuOpen(false);
+                        }}
+                        className="w-full px-3 py-2 hover:bg-slate-800/80 flex items-center gap-2.5 text-left transition-colors"
+                      >
+                        <GitFork className="w-4 h-4 text-sky-400" />
+                        <span>Export RLHF Tree (.jsonl)</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
 
             <button
               onClick={toggleTheme}
-              className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors"
+              className="p-2 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors"
               title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             >
               {theme === 'dark' ? (
@@ -1160,248 +1838,572 @@ export default function App() {
             }}
           />
         ) : (
-          /* Clean Chat Workspace View */
-          <>
-            <div
-              className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 space-y-4 relative"
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDraggingOver(true);
-              }}
-              onDragLeave={(e) => {
-                e.preventDefault();
-                setIsDraggingOver(false);
-              }}
-              onDrop={async (e) => {
-                e.preventDefault();
-                setIsDraggingOver(false);
-                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                  await processFileList(e.dataTransfer.files);
-                }
-              }}
-            >
-              {isDraggingOver && (
-                <div className="absolute inset-4 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-cyan-400 bg-slate-950/95 backdrop-blur-md pointer-events-none">
-                  <FileUp className="w-12 h-12 text-cyan-400 mb-3 animate-bounce" />
-                  <div className="text-base font-bold text-slate-100">
-                    Drop Documents or Images into ChatET
-                  </div>
-                  <p className="text-xs text-slate-400 mt-1 max-w-sm text-center">
-                    Attach PDFs, contracts, pitch decks, spreadsheets, or visual mockups.
-                  </p>
+          /* Clean Gemini-Style Chat Workspace + Open WebUI Artifact Split Canvas */
+          <div className="flex-1 flex min-h-0 overflow-hidden">
+          <div
+            className="flex-1 flex flex-col min-w-0 min-h-0 relative"
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDraggingOver(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              setIsDraggingOver(false);
+            }}
+            onDrop={async (e) => {
+              e.preventDefault();
+              setIsDraggingOver(false);
+              if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                await processFileList(e.dataTransfer.files);
+              }
+            }}
+          >
+            {isDraggingOver && (
+              <div className="absolute inset-4 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-sky-400 bg-slate-950/95 backdrop-blur-md pointer-events-none">
+                <FileUp className="w-12 h-12 text-sky-400 mb-3 animate-bounce" />
+                <div className="text-base font-bold text-slate-100">
+                  Drop Documents or Images into ChatET
                 </div>
-              )}
+                <p className="text-xs text-slate-400 mt-1 max-w-sm text-center">
+                  Attach PDFs, contracts, pitch decks, spreadsheets, or visual mockups.
+                </p>
+              </div>
+            )}
 
-              {activeThread.messages.length === 0 ? (
-                /* Clean, Uncluttered Empty State */
-                <div className="max-w-2xl mx-auto py-8 sm:py-14 flex flex-col items-center text-center">
-                  <div className="mb-5">
-                    <EricHaloAvatar size="md" />
-                  </div>
-
-                  <div className="flex items-center gap-2 text-xs text-cyan-400 font-medium mb-2">
-                    <span>{activeCustomEt ? activeCustomEt.name : 'ChatET'}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {activeCustomEt
-                        ? activeCustomEt.tagline
-                        : 'Personal Thinking Partner for Eric Thomas'}
-                    </span>
-                  </div>
-
-                  <h1 className="text-2xl sm:text-3xl font-bold font-heading text-white tracking-tight mb-3">
-                    What are we working on today, Eric?
-                  </h1>
-
-                  <p className="text-sm text-slate-400 max-w-lg leading-relaxed mb-8">
-                    Direct, first-principles analysis across GOS strategy, Etsy &amp; POD economics, deal audits, 8K visual concepts, and family life.
-                  </p>
-
-                  {/* 4 Clean Starter Cards */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full text-left mb-6">
-                    {(activeCustomEt?.starterPrompts && activeCustomEt.starterPrompts.length > 0
-                      ? activeCustomEt.starterPrompts.map((p, i) => ({
-                          title: `Starter 0${i + 1}`,
-                          prompt: p,
-                        }))
-                      : TAILORED_PROMPTS.slice(0, 4)
-                    ).map((item, idx) => (
-                      <button
-                        key={idx}
-                        onClick={() => handleSendMessage(item.prompt)}
-                        className="group p-4 rounded-2xl bg-slate-900/80 hover:bg-slate-900 border border-slate-800/90 hover:border-cyan-500/40 text-left transition-all flex flex-col justify-between gap-2"
-                      >
-                        <div>
-                          <div className="text-xs font-semibold text-cyan-400 mb-1">
-                            {item.title}
-                          </div>
-                          <p className="text-xs text-slate-300 line-clamp-2 leading-relaxed">
-                            {item.prompt}
-                          </p>
-                        </div>
-                        <div className="flex items-center justify-end text-[11px] text-slate-500 group-hover:text-cyan-400 transition-colors">
-                          <span>Ask ChatET</span>
-                          <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Link to Full Prompt Library */}
-                  <div className="flex items-center gap-4 text-xs text-slate-400">
-                    <button
-                      onClick={() => setActiveTab('prompts')}
-                      className="text-cyan-400 hover:underline font-medium inline-flex items-center gap-1"
-                    >
-                      <BookOpen className="w-3.5 h-3.5" />
-                      <span>Browse the full Prompt Library (14 playbooks)</span>
-                    </button>
-                    {activeCustomEt && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <button
-                          onClick={() => {
-                            setEditingCustomEt(activeCustomEt);
-                            setIsCustomEtModalOpen(true);
-                          }}
-                          className="text-slate-400 hover:text-white inline-flex items-center gap-1"
-                        >
-                          <Settings2 className="w-3.5 h-3.5" />
-                          <span>Configure {activeCustomEt.name}</span>
-                        </button>
-                      </>
+            {activeThread.messages.length === 0 ? (
+              /* Familiar Gemini-Style Minimal Homescreen with Uploaded ChatET Cosmic Artwork */
+              <div className="flex-1 overflow-y-auto px-4 sm:px-6 flex flex-col items-center justify-center pb-10">
+                <div className="w-full max-w-3xl mx-auto flex flex-col items-center">
+                  <div className="mb-4 relative">
+                    {!heroImgError ? (
+                      <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-3xl overflow-hidden border border-sky-400/40 shadow-[0_0_40px_rgba(56,189,248,0.28)] bg-[#040814]">
+                        <img
+                          src="/assets/aistudio/Gemini_Generated_Image_w89zfpw89zfpw89z_ca745922.jpeg"
+                          alt="ChatET — The AI Assistant"
+                          referrerPolicy="no-referrer"
+                          onError={() => setHeroImgError(true)}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    ) : (
+                      <div className="w-24 h-24 rounded-full bg-gradient-to-br from-sky-400/30 via-sky-600/20 to-[#040814] border border-sky-400/50 flex items-center justify-center shadow-[0_0_40px_rgba(56,189,248,0.28)]">
+                        <span className="font-heading font-extrabold text-xl text-white">
+                          Chat<span className="text-sky-400">ET</span>
+                        </span>
+                      </div>
                     )}
                   </div>
-                </div>
-              ) : (
-                /* Active Message List */
-                <div className="max-w-3xl mx-auto space-y-4">
-                  {activeThread.messages.map((msg) => (
-                    <ChatMessage
-                      key={msg.id}
-                      message={msg}
-                      onClarify={(clarifyText) => handleSendMessage(clarifyText)}
-                      onOpenImageStudioWithPrompt={(p) => {
-                        setImageStudioPrompt(p);
-                        setImageStudioOpen(true);
+
+                  <h1 className="text-2xl sm:text-4xl font-semibold font-heading text-white tracking-tight text-center mb-1.5">
+                    {activeCustomEt ? `Hi Eric · ${activeCustomEt.name}` : 'Hi Eric, where should we start?'}
+                  </h1>
+
+                  <p className="text-xs sm:text-sm text-slate-400 text-center max-w-lg mb-6">
+                    {activeCustomEt?.tagline || 'Type anything or enter / for Open WebUI commands and playbooks.'}
+                  </p>
+
+                  {/* Centered Gemini Composer + Slash Command Palette */}
+                  <div className="w-full relative">
+                    {slashCommands.length > 0 && (
+                      <div className="mb-2 w-full rounded-2xl bg-[#0a1326] border border-sky-500/30 shadow-[0_12px_36px_rgba(0,0,0,0.65)] overflow-hidden z-40">
+                        <div className="px-3.5 py-1.5 border-b border-sky-500/15 text-[10px] font-semibold uppercase tracking-wider text-sky-400 flex items-center justify-between">
+                          <span>Slash Commands &amp; Playbooks</span>
+                          <span className="text-slate-400 font-mono">↑↓ · Enter / Tab</span>
+                        </div>
+                        <div className="max-h-56 overflow-y-auto py-1">
+                          {slashCommands.map((cmd, idx) => (
+                            <button
+                              key={cmd.command}
+                              type="button"
+                              onClick={() => {
+                                cmd.run();
+                                setSlashIndex(0);
+                              }}
+                              className={`w-full px-3.5 py-2 text-left flex items-center justify-between gap-3 transition-colors ${
+                                idx === slashIndex
+                                  ? 'bg-sky-950 text-white'
+                                  : 'hover:bg-slate-800/70 text-slate-200'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold truncate">{cmd.title}</div>
+                                <div className="text-[11px] text-slate-400 truncate">{cmd.subtitle}</div>
+                              </div>
+                              <span className="text-[11px] font-mono text-sky-400 shrink-0">
+                                {cmd.command}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <FileAttachmentBar
+                      attachments={attachments}
+                      onAddAttachments={(newAtts) => setAttachments((prev) => [...prev, ...newAtts])}
+                      onRemoveAttachment={(id) =>
+                        setAttachments((prev) => prev.filter((a) => a.id !== id))
+                      }
+                      onTriggerRef={(trigger) => {
+                        fileTriggerRef.current = trigger;
                       }}
-                      onMemoryDetected={handleMemoryDetected}
+                      disabled={isStreaming}
                     />
-                  ))}
-                  <div ref={messagesEndRef} />
-                </div>
-              )}
-            </div>
 
-            {/* Clean, Minimal Input Bar Area */}
-            <div className="p-4 sm:px-6 sm:py-4 border-t border-slate-800/80 bg-[#090e17]/90 backdrop-blur-md flex-shrink-0">
-              <div className="max-w-3xl mx-auto">
-                <FileAttachmentBar
-                  attachments={attachments}
-                  onAddAttachments={(newAtts) => setAttachments((prev) => [...prev, ...newAtts])}
-                  onRemoveAttachment={(id) =>
-                    setAttachments((prev) => prev.filter((a) => a.id !== id))
-                  }
-                  onTriggerRef={(trigger) => {
-                    fileTriggerRef.current = trigger;
-                  }}
-                  disabled={isStreaming}
-                />
-
-                <div className="relative flex flex-col rounded-2xl bg-slate-900/90 border border-slate-700/80 focus-within:border-cyan-500/70 transition-all p-2.5">
-                  <textarea
-                    ref={textareaRef}
-                    value={input}
-                    onChange={(e) => setInput(e.target.value)}
-                    onKeyDown={handleKeyDown}
-                    placeholder={
-                      activeCustomEt
-                        ? `Message ${activeCustomEt.name}...`
-                        : 'Ask ChatET anything, drop a file to audit, or request an 8K visual...'
-                    }
-                    rows={1}
-                    className="w-full bg-transparent text-slate-100 text-sm px-2.5 py-1 focus:outline-none placeholder:text-slate-500 resize-none max-h-44"
-                  />
-
-                  <div className="flex items-center justify-between pt-2 px-1.5 mt-1">
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => fileTriggerRef.current?.()}
-                        disabled={isStreaming}
-                        className="p-1.5 px-2 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800 transition-colors flex items-center gap-1 text-xs"
-                        title="Attach files (PDF, images, CSV, text)"
-                      >
-                        <Paperclip className="w-4 h-4" />
-                        <span className="hidden sm:inline text-xs">Attach</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setUseWebSearch(!useWebSearch)}
-                        disabled={isStreaming}
-                        className={`p-1.5 px-2 rounded-lg transition-colors flex items-center gap-1 text-xs border ${
-                          useWebSearch
-                            ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/50'
-                            : 'text-slate-400 hover:text-slate-200 border-transparent hover:bg-slate-800'
-                        }`}
-                        title={
-                          useWebSearch
-                            ? 'Google Search Grounding Active'
-                            : 'Enable Google Search Grounding'
+                    <div className="relative flex flex-col rounded-3xl bg-[#081124]/95 border border-sky-500/25 focus-within:border-sky-400/75 shadow-[0_8px_32px_rgba(4,8,20,0.5)] transition-all p-3 sm:p-3.5">
+                      <textarea
+                        ref={textareaRef}
+                        value={input}
+                        onChange={(e) => {
+                          setInput(e.target.value);
+                          setSlashIndex(0);
+                        }}
+                        onKeyDown={handleKeyDown}
+                        placeholder={
+                          activeCustomEt
+                            ? `Ask ${activeCustomEt.name}... (or type / for commands)`
+                            : 'Ask ChatET anything... (type / for playbooks & valves)'
                         }
-                      >
-                        <Globe
-                          className={`w-3.5 h-3.5 ${
-                            useWebSearch ? 'text-emerald-400' : 'text-slate-400'
-                          }`}
-                        />
-                        <span className="text-xs">{useWebSearch ? 'Web On' : 'Web Off'}</span>
-                      </button>
+                        rows={2}
+                        className="w-full bg-transparent text-slate-100 text-sm sm:text-base px-2 py-1 focus:outline-none placeholder:text-slate-500 resize-none max-h-44"
+                      />
 
-                      <button
-                        type="button"
-                        onClick={toggleQuickDictation}
-                        disabled={isStreaming}
-                        className={`p-1.5 px-2 rounded-lg transition-colors flex items-center gap-1 text-xs border ${
-                          isDictating
-                            ? 'bg-red-950/80 text-red-300 border-red-600/60 animate-pulse'
-                            : 'text-slate-400 hover:text-cyan-300 border-transparent hover:bg-slate-800'
-                        }`}
-                        title="Dictate voice prompt"
-                      >
-                        <Mic className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline text-xs">
-                          {isDictating ? 'Listening...' : 'Dictate'}
-                        </span>
-                      </button>
-                    </div>
+                      <div className="flex items-center justify-between pt-2 px-1 mt-1">
+                        <div className="flex items-center gap-1.5">
+                          {/* + Tools & Suggestions Popover */}
+                          <div className="relative" ref={composerMenuRef}>
+                            <button
+                              type="button"
+                              onClick={() => setComposerMenuOpen((prev) => !prev)}
+                              disabled={isStreaming}
+                              className={`p-2 rounded-xl transition-colors flex items-center gap-1.5 text-xs border ${
+                                composerMenuOpen
+                                  ? 'bg-slate-800 text-cyan-300 border-cyan-500/50'
+                                  : 'text-slate-400 hover:text-cyan-300 border-transparent hover:bg-slate-800'
+                              }`}
+                              title="Tools, Attach Files & Suggestions"
+                            >
+                              <Plus className="w-4 h-4" />
+                              <span className="hidden sm:inline font-medium">Tools</span>
+                            </button>
 
-                    <div className="flex items-center gap-2">
-                      {isStreaming ? (
-                        <button
-                          onClick={handleStopStream}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-500 transition-colors"
-                        >
-                          <Square className="w-3.5 h-3.5 fill-current" />
-                          <span>Stop</span>
-                        </button>
-                      ) : (
-                        <button
-                          onClick={() => handleSendMessage()}
-                          disabled={!input.trim() && attachments.length === 0}
-                          className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-cyan-500 hover:from-cyan-500 hover:to-cyan-400 text-white font-semibold text-xs tracking-wide disabled:opacity-30 disabled:cursor-not-allowed transition-all active:scale-[0.98]"
-                        >
-                          <span>Send</span>
-                          <Send className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                            {composerMenuOpen && (
+                              <div className="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-2xl bg-[#0d1522] border border-slate-700/90 shadow-[0_12px_36px_rgba(0,0,0,0.6)] py-2 z-50 text-xs text-slate-200">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setComposerMenuOpen(false);
+                                    fileTriggerRef.current?.();
+                                  }}
+                                  className="w-full px-3.5 py-2 hover:bg-slate-800/80 flex items-center gap-2.5 text-left transition-colors"
+                                >
+                                  <Paperclip className="w-4 h-4 text-cyan-400" />
+                                  <span>Attach files (PDF, image, CSV, text)</span>
+                                </button>
+
+                                <div className="my-1.5 border-t border-slate-800/80" />
+                                <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                  Suggestions
+                                </div>
+                                <div className="max-h-44 overflow-y-auto">
+                                  {(activeCustomEt?.starterPrompts && activeCustomEt.starterPrompts.length > 0
+                                    ? activeCustomEt.starterPrompts.slice(0, 3).map((p, i) => ({
+                                        title: `${activeCustomEt.name.split(' ')[0]} Starter ${i + 1}`,
+                                        prompt: p,
+                                      }))
+                                    : TAILORED_PROMPTS.slice(0, 3)
+                                  ).map((item, idx) => (
+                                    <button
+                                      key={idx}
+                                      type="button"
+                                      onClick={() => {
+                                        setComposerMenuOpen(false);
+                                        handleSendMessage(item.prompt);
+                                      }}
+                                      className="w-full px-3.5 py-2 hover:bg-slate-800/80 text-left transition-colors"
+                                    >
+                                      <div className="text-[11px] font-semibold text-cyan-400 flex items-center gap-1.5">
+                                        <Sparkles className="w-3 h-3 shrink-0" />
+                                        <span className="truncate">{item.title}</span>
+                                      </div>
+                                      <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                                        {item.prompt}
+                                      </p>
+                                    </button>
+                                  ))}
+                                </div>
+
+                                <div className="my-1.5 border-t border-slate-800/80" />
+                                <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                  Quick Tools
+                                </div>
+                                <div className="grid grid-cols-2 gap-1 px-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMenuOpen(false);
+                                      setImageStudioPrompt('');
+                                      setImageStudioOpen(true);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <Wand2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                    <span>Visual 8K</span>
+                                  </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setComposerMenuOpen(false);
+                                        setVideoReferenceImage(null);
+                                        setVideoStudioPrompt('');
+                                        setVideoStudioOpen(true);
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
+                                    >
+                                      <Film className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                      <span>Video Studio</span>
+                                    </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMenuOpen(false);
+                                      setReaInspectorOpen(true);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                    <span>REA Data</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMenuOpen(false);
+                                      setActiveTab('prompts');
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <BookOpen className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                    <span>Prompts</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setUseWebSearch(!useWebSearch)}
+                            disabled={isStreaming}
+                            className={`p-1.5 px-2.5 rounded-xl transition-colors flex items-center gap-1.5 text-xs border ${
+                              useWebSearch
+                                ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/50'
+                                : 'text-slate-400 hover:text-slate-200 border-transparent hover:bg-slate-800'
+                            }`}
+                            title={
+                              useWebSearch
+                                ? 'Google Search Grounding Active'
+                                : 'Enable Google Search Grounding'
+                            }
+                          >
+                            <Globe
+                              className={`w-3.5 h-3.5 ${
+                                useWebSearch ? 'text-emerald-400' : 'text-slate-400'
+                              }`}
+                            />
+                            <span className="text-xs">{useWebSearch ? 'Web' : 'Offline'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={toggleQuickDictation}
+                            disabled={isStreaming}
+                            className={`p-1.5 px-2.5 rounded-xl transition-colors flex items-center gap-1.5 text-xs border ${
+                              isDictating
+                                ? 'bg-red-950/80 text-red-300 border-red-600/60 animate-pulse'
+                                : 'text-slate-400 hover:text-cyan-300 border-transparent hover:bg-slate-800'
+                            }`}
+                            title="Dictate voice prompt"
+                          >
+                            <Mic className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline text-xs">
+                              {isDictating ? 'Listening...' : 'Mic'}
+                            </span>
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleSendMessage()}
+                            disabled={!input.trim() && attachments.length === 0}
+                            className="flex items-center gap-1.5 px-4 py-2 rounded-2xl bg-gradient-to-r from-cyan-600 to-cyan-500 hover:from-cyan-500 hover:to-cyan-400 text-white font-semibold text-xs tracking-wide disabled:opacity-30 disabled:cursor-not-allowed transition-all active:scale-[0.98]"
+                          >
+                            <span>Send</span>
+                            <Send className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
-          </>
+            ) : (
+              /* Active Conversation Feed + Docked Bottom Composer */
+              <>
+                <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 space-y-4">
+                  <div className="max-w-3xl mx-auto space-y-4">
+                    {activeThread.messages.map((msg) => (
+                      <ChatMessage
+                        key={msg.id}
+                        message={msg}
+                        onClarify={(clarifyText) => handleSendMessage(clarifyText)}
+                        onOpenImageStudioWithPrompt={(p) => {
+                          setImageStudioPrompt(p);
+                          setImageStudioOpen(true);
+                        }}
+                        onMemoryDetected={handleMemoryDetected}
+                        onRegenerate={handleRegenerateMessage}
+                        onSwitchBranch={handleSwitchBranch}
+                        onRateMessage={handleRateMessage}
+                        onForkFromMessage={handleForkFromMessage}
+                        onOpenArtifact={(art) => setActiveArtifact(art)}
+                        showTreeControls={valves.showTreeControls}
+                        autoArtifacts={valves.autoArtifacts}
+                        isBusyStreaming={isStreaming}
+                      />
+                    ))}
+                    <div ref={messagesEndRef} />
+                  </div>
+                </div>
+
+                {/* Docked Composer */}
+                <div className="px-4 sm:px-6 pb-4 pt-2 flex-shrink-0">
+                  <div className="max-w-3xl mx-auto relative">
+                    {slashCommands.length > 0 && (
+                      <div className="absolute left-0 right-0 bottom-full mb-2 rounded-2xl bg-[#0a1326] border border-sky-500/30 shadow-[0_12px_36px_rgba(0,0,0,0.65)] overflow-hidden z-40">
+                        <div className="px-3.5 py-1.5 border-b border-sky-500/15 text-[10px] font-semibold uppercase tracking-wider text-sky-400 flex items-center justify-between">
+                          <span>Slash Commands &amp; Playbooks</span>
+                          <span className="text-slate-400 font-mono">↑↓ · Enter / Tab</span>
+                        </div>
+                        <div className="max-h-56 overflow-y-auto py-1">
+                          {slashCommands.map((cmd, idx) => (
+                            <button
+                              key={cmd.command}
+                              type="button"
+                              onClick={() => {
+                                cmd.run();
+                                setSlashIndex(0);
+                              }}
+                              className={`w-full px-3.5 py-2 text-left flex items-center justify-between gap-3 transition-colors ${
+                                idx === slashIndex
+                                  ? 'bg-sky-950 text-white'
+                                  : 'hover:bg-slate-800/70 text-slate-200'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold truncate">{cmd.title}</div>
+                                <div className="text-[11px] text-slate-400 truncate">{cmd.subtitle}</div>
+                              </div>
+                              <span className="text-[11px] font-mono text-sky-400 shrink-0">
+                                {cmd.command}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <FileAttachmentBar
+                      attachments={attachments}
+                      onAddAttachments={(newAtts) => setAttachments((prev) => [...prev, ...newAtts])}
+                      onRemoveAttachment={(id) =>
+                        setAttachments((prev) => prev.filter((a) => a.id !== id))
+                      }
+                      onTriggerRef={(trigger) => {
+                        fileTriggerRef.current = trigger;
+                      }}
+                      disabled={isStreaming}
+                    />
+
+                    <div className="relative flex flex-col rounded-3xl bg-[#081124]/95 border border-sky-500/25 focus-within:border-sky-400/75 transition-all p-2.5 sm:p-3">
+                      <textarea
+                        ref={textareaRef}
+                        value={input}
+                        onChange={(e) => {
+                          setInput(e.target.value);
+                          setSlashIndex(0);
+                        }}
+                        onKeyDown={handleKeyDown}
+                        placeholder={
+                          activeCustomEt
+                            ? `Message ${activeCustomEt.name}... (type / for commands)`
+                            : 'Ask ChatET anything... (type / for playbooks & valves)'
+                        }
+                        rows={1}
+                        className="w-full bg-transparent text-slate-100 text-sm px-2.5 py-1 focus:outline-none placeholder:text-slate-500 resize-none max-h-44"
+                      />
+
+                      <div className="flex items-center justify-between pt-2 px-1 mt-1">
+                        <div className="flex items-center gap-1.5">
+                          <div className="relative" ref={composerMenuRef}>
+                            <button
+                              type="button"
+                              onClick={() => setComposerMenuOpen((prev) => !prev)}
+                              disabled={isStreaming}
+                              className={`p-1.5 px-2 rounded-xl transition-colors flex items-center gap-1 text-xs border ${
+                                composerMenuOpen
+                                  ? 'bg-slate-800 text-cyan-300 border-cyan-500/50'
+                                  : 'text-slate-400 hover:text-cyan-300 border-transparent hover:bg-slate-800'
+                              }`}
+                              title="Tools, Attach Files & Suggestions"
+                            >
+                              <Plus className="w-4 h-4" />
+                              <span className="hidden sm:inline text-xs font-medium">Tools</span>
+                            </button>
+
+                            {composerMenuOpen && (
+                              <div className="absolute left-0 bottom-full mb-2 w-72 sm:w-80 rounded-2xl bg-[#0d1522] border border-slate-700/90 shadow-[0_12px_36px_rgba(0,0,0,0.6)] py-2 z-50 text-xs text-slate-200">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setComposerMenuOpen(false);
+                                    fileTriggerRef.current?.();
+                                  }}
+                                  className="w-full px-3.5 py-2 hover:bg-slate-800/80 flex items-center gap-2.5 text-left transition-colors"
+                                >
+                                  <Paperclip className="w-4 h-4 text-cyan-400" />
+                                  <span>Attach files (PDF, image, CSV, text)</span>
+                                </button>
+
+                                <div className="my-1.5 border-t border-slate-800/80" />
+                                <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                  Quick Tools
+                                </div>
+                                <div className="grid grid-cols-2 gap-1 px-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMenuOpen(false);
+                                      setImageStudioPrompt('');
+                                      setImageStudioOpen(true);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <Wand2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                    <span>Visual 8K</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMenuOpen(false);
+                                      setVideoReferenceImage(null);
+                                      setVideoStudioPrompt('');
+                                      setVideoStudioOpen(true);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <Film className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                    <span>Video Studio</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMenuOpen(false);
+                                      setReaInspectorOpen(true);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                    <span>REA Data</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMenuOpen(false);
+                                      setActiveTab('prompts');
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <BookOpen className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                    <span>Prompts</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setUseWebSearch(!useWebSearch)}
+                            disabled={isStreaming}
+                            className={`p-1.5 px-2 rounded-xl transition-colors flex items-center gap-1 text-xs border ${
+                              useWebSearch
+                                ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/50'
+                                : 'text-slate-400 hover:text-slate-200 border-transparent hover:bg-slate-800'
+                            }`}
+                            title={
+                              useWebSearch
+                                ? 'Google Search Grounding Active'
+                                : 'Enable Google Search Grounding'
+                            }
+                          >
+                            <Globe
+                              className={`w-3.5 h-3.5 ${
+                                useWebSearch ? 'text-emerald-400' : 'text-slate-400'
+                              }`}
+                            />
+                            <span className="text-xs">{useWebSearch ? 'Web' : 'Offline'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={toggleQuickDictation}
+                            disabled={isStreaming}
+                            className={`p-1.5 px-2 rounded-xl transition-colors flex items-center gap-1 text-xs border ${
+                              isDictating
+                                ? 'bg-red-950/80 text-red-300 border-red-600/60 animate-pulse'
+                                : 'text-slate-400 hover:text-cyan-300 border-transparent hover:bg-slate-800'
+                            }`}
+                            title="Dictate voice prompt"
+                          >
+                            <Mic className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline text-xs">
+                              {isDictating ? 'Listening...' : 'Mic'}
+                            </span>
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {isStreaming ? (
+                            <button
+                              onClick={handleStopStream}
+                              className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-red-600 text-white text-xs font-medium hover:bg-red-500 transition-colors"
+                            >
+                              <Square className="w-3.5 h-3.5 fill-current" />
+                              <span>Stop</span>
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => handleSendMessage()}
+                              disabled={!input.trim() && attachments.length === 0}
+                              className="flex items-center gap-1.5 px-4 py-1.5 rounded-2xl bg-gradient-to-r from-cyan-600 to-cyan-500 hover:from-cyan-500 hover:to-cyan-400 text-white font-semibold text-xs tracking-wide disabled:opacity-30 disabled:cursor-not-allowed transition-all active:scale-[0.98]"
+                            >
+                              <span>Send</span>
+                              <Send className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+          <ArtifactPanel
+            artifact={activeArtifact}
+            onClose={() => setActiveArtifact(null)}
+          />
+          </div>
         )}
       </div>
 
@@ -1410,6 +2412,11 @@ export default function App() {
         isOpen={imageStudioOpen}
         onClose={() => setImageStudioOpen(false)}
         initialPrompt={imageStudioPrompt}
+        onSendToVideoStudio={(imageUrl, imgPrompt) => {
+          setVideoReferenceImage(imageUrl);
+          setVideoStudioPrompt(imgPrompt);
+          setVideoStudioOpen(true);
+        }}
         onInsertToChat={(imageUrl, promptText) => {
           setActiveTab('chat');
           handleSendMessage(
@@ -1421,8 +2428,16 @@ export default function App() {
       {/* VideoX-Fun & Wan2.1 Video Generation Studio */}
       <VideoStudioModal
         isOpen={videoStudioOpen}
-        onClose={() => setVideoStudioOpen(false)}
+        onClose={() => {
+          setVideoStudioOpen(false);
+          setVideoReferenceImage(null);
+        }}
         initialPrompt={videoStudioPrompt}
+        initialReferenceImage={videoReferenceImage}
+        onSendToVoiceStudio={(voiceoverPrompt) => {
+          setVoiceScriptSeed(voiceoverPrompt);
+          setIsVoiceModalOpen(true);
+        }}
         onInsertToChat={(videoUrl, promptText, videoSpec) => {
           setActiveTab('chat');
           const motionDetails = videoSpec
@@ -1431,6 +2446,31 @@ export default function App() {
           handleSendMessage(
             `Here is a VideoX-Fun motion video generation concept for "${promptText}":\n\nPreview Link: ${videoUrl}${motionDetails}\n\nBreak down how to maximize retention and conversion with this motion piece across TikTok/Reels or campaign ads.`
           );
+        }}
+      />
+
+      {/* REA Data & Architecture Inspector Modal */}
+      <ReaInspectorModal
+        isOpen={reaInspectorOpen}
+        onClose={() => setReaInspectorOpen(false)}
+        threads={threads}
+        customEts={customEts}
+        memoryItems={memoryItems}
+        theme={theme}
+        activeEtId={activeEtId}
+        userEmail={currentUser?.email}
+        onSendEvidenceToChat={(promptText) => {
+          setActiveTab('chat');
+          handleSelectEt('et-rea-inspector');
+          handleSendMessage(promptText);
+        }}
+        onLoadPromptToChat={(promptText) => {
+          handleSelectEt('et-rea-inspector');
+          setInput(promptText);
+          setActiveTab('chat');
+          setTimeout(() => {
+            textareaRef.current?.focus();
+          }, 50);
         }}
       />
 
@@ -1455,18 +2495,30 @@ export default function App() {
         onDeleteMemory={handleDeleteMemory}
       />
 
-      {/* Live Voice Conversation Modal */}
+      {/* Voice Studio, Cloning & Live Conversation Modal */}
       <VoiceAdvisorModal
         isOpen={isVoiceModalOpen}
-        onClose={() => setIsVoiceModalOpen(false)}
+        onClose={() => {
+          setIsVoiceModalOpen(false);
+          setVoiceScriptSeed('');
+        }}
         activeCustomEt={activeCustomEt}
         activeLens={activeLens}
         useWebSearch={useWebSearch}
+        initialScriptText={voiceScriptSeed}
         onVoiceTurnSubmit={async (spokenPrompt, onResponseReady) => {
           await handleSendMessage(spokenPrompt, [], true, (finalText) => {
             onResponseReady(finalText);
           });
         }}
+      />
+
+      {/* Open WebUI Valves & Sampling Parameters Modal */}
+      <ValvesModal
+        isOpen={valvesModalOpen}
+        onClose={() => setValvesModalOpen(false)}
+        valves={valves}
+        onChangeValves={setValves}
       />
     </div>
   );

@@ -6,10 +6,12 @@ import {
   Check,
   PenLine,
 } from 'lucide-react';
+import { REAP_CURATED_PROMPTS } from '../data/reaPrompts';
 
 export interface PromptPlaybookItem {
   id: string;
   category:
+    | 'rea'
     | 'budderfly'
     | 'worldmonitor'
     | 'videox'
@@ -29,7 +31,45 @@ export interface PromptPlaybookItem {
   requiresWebSearch?: boolean;
 }
 
+const REAP_LIBRARY_ITEMS: PromptPlaybookItem[] = REAP_CURATED_PROMPTS.map((item) => ({
+  id: `pl-${item.id}`,
+  category: 'rea',
+  categoryLabel: 'REA Data Inspector',
+  capabilityTag: `REAP · ${item.badge}`,
+  title: `REAP: ${item.title}`,
+  description: `${item.summary} Deliverable: ${item.deliverable}.`,
+  prompt: item.prompt
+    .replace(/<APPLICATION>/g, 'ChatET')
+    .replace(/<FEATURE>/g, 'Chat & Storage Sync (/api/chat/stream -> localStorage -> Firestore)'),
+  recommendedEtId: 'et-rea-inspector',
+}));
+
 export const PROMPT_LIBRARY_ITEMS: PromptPlaybookItem[] = [
+  {
+    id: 'pl-rea-architecture-audit',
+    category: 'rea',
+    categoryLabel: 'REA Data Inspector',
+    capabilityTag: 'morluto/rea Methodology',
+    title: 'REA: Trace & Reverse-Engineer ChatET Data Architecture',
+    description:
+      'Applies morluto/rea epistemic discipline (Observations vs Inferences vs Residual Unknowns) to map ChatET storage keys, API routes, and Firestore sync.',
+    prompt:
+      'Use the morluto/rea reverse-engineering methodology to map every layer of data flow in ChatET (UI components -> localStorage keys -> Express /api/* endpoints -> Firestore collections). Separate confirmed Observations from Inferences and list high-priority Residual Unknowns.',
+    recommendedEtId: 'et-rea-inspector',
+  },
+  {
+    id: 'pl-rea-schema-drift',
+    category: 'rea',
+    categoryLabel: 'REA Data Inspector',
+    capabilityTag: 'Release & Schema Audit',
+    title: 'REA: Audit Data Exposure & Firestore Blueprint Parity',
+    description:
+      'Inspects ChatET security boundaries, redacted secret handling, and payload truncation risks between browser state and Firestore rules.',
+    prompt:
+      'Audit ChatET for release exposure and schema drift between browser localStorage payloads and firestore.rules / firebase-blueprint.json caps. Tell me exact verification probes to run inside the REA Data Inspector.',
+    recommendedEtId: 'et-rea-inspector',
+  },
+  ...REAP_LIBRARY_ITEMS,
   {
     id: 'pl-worldmonitor-chokepoint',
     category: 'worldmonitor',
@@ -317,6 +357,7 @@ export const PROMPT_LIBRARY_ITEMS: PromptPlaybookItem[] = [
 
 const CATEGORIES = [
   { id: 'all', label: 'All Capabilities' },
+  { id: 'rea', label: 'REA Data Inspector' },
   { id: 'worldmonitor', label: 'WorldMonitor Intel' },
   { id: 'videox', label: 'VideoX Video Gen' },
   { id: 'budderfly', label: 'Budderfly Collection' },

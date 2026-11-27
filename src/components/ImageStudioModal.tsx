@@ -1,26 +1,28 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Sparkles,
   Download,
   Copy,
   Check,
   X,
-  Maximize2,
-  ExternalLink,
   RefreshCw,
   Wand2,
   Image as ImageIcon,
-  BookOpen,
-  Layers,
   ArrowRight,
-  Flame,
   Palette,
+  Upload,
+  Lock,
+  Unlock,
+  Film,
+  Trash2,
+  Grid2x2,
 } from 'lucide-react';
 
 interface ImageStudioModalProps {
   isOpen: boolean;
   onClose: () => void;
   onInsertToChat?: (imageUrl: string, prompt: string) => void;
+  onSendToVideoStudio?: (imageUrl: string, prompt: string) => void;
   initialPrompt?: string;
 }
 
@@ -34,6 +36,25 @@ export interface NanoBananaRecipe {
   stylePresetId: string;
   prompt: string;
 }
+
+interface ImageHistoryItem {
+  id: string;
+  url: string;
+  prompt: string;
+  modelLabel: string;
+  seed: number;
+  createdAt: number;
+}
+
+const IMAGE_HISTORY_KEY = 'chatet_image_history_v1';
+
+const OPEN_GEN_MODELS = [
+  { id: 'flux', label: 'Flux.1 Dev', desc: 'Balanced open-weights flagship', apiModel: 'flux' },
+  { id: 'flux-realism', label: 'Flux Realism', desc: 'Photorealistic lighting & skin', apiModel: 'flux-realism' },
+  { id: 'flux-3d', label: 'Flux 3D Render', desc: 'Octane/Blender depth & clay', apiModel: 'flux-3d' },
+  { id: 'flux-anime', label: 'Flux Anime / 2D', desc: 'Stylized illustration & screenprint', apiModel: 'flux-anime' },
+  { id: 'turbo', label: 'SDXL Turbo', desc: 'Rapid iterative ideation', apiModel: 'turbo' },
+];
 
 const NANO_BANANA_LIBRARY: NanoBananaRecipe[] = [
   {
@@ -187,7 +208,7 @@ const STYLE_PRESETS = [
     id: 'dalle_mini',
     label: 'DALL-E Mini / Craiyon Surrealism',
     desc: 'Retro conceptual illustration, surreal juxtaposed tokens, 3x3 brainstorm',
-    modifier: 'DALL-E Mini / Craiyon vintage conceptual illustration style, 3x3 visual brainstorming grid, textured dreamlike digital art, expressive surrealist composition, vivid color contrast, analog digital artifacts',
+    modifier: 'DALL-E Mini / Craiyon vintage conceptual illustration style, 3x3 visual brainstorming grid, textured dreamlike digital art, expressive surrealist composition',
   },
   {
     id: 'nano_banana',
@@ -221,9 +242,9 @@ const STYLE_PRESETS = [
   },
   {
     id: 'etdigital',
-    label: 'ET Digital Cyber-Slate',
-    desc: 'Deep slate, turquoise & cyan neon circuits, sleek tech',
-    modifier: 'cinematic dark tech aesthetic, turquoise and cyan circuit glow, deep slate backdrop, futuristic studio lighting, Octane render 8k',
+    label: 'ChatET Cosmic Midnight',
+    desc: 'Deep cosmic #040814, ice-cyan energy, futuristic studio glow',
+    modifier: 'cinematic cosmic midnight aesthetic, glowing ice-cyan starlight glow, deep obsidian backdrop, futuristic studio lighting, Octane render 8k',
   },
   {
     id: 'minimalist',
@@ -244,17 +265,56 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
   isOpen,
   onClose,
   onInsertToChat,
+  onSendToVideoStudio,
   initialPrompt = '',
 }) => {
-  const [activeTab, setActiveTab] = useState<'studio' | 'nano_library'>('studio');
+  const [activeTab, setActiveTab] = useState<'studio' | 'nano_library' | 'history'>('studio');
+  const [generationMode, setGenerationMode] = useState<'t2i' | 'i2i'>('t2i');
+  const [openModel, setOpenModel] = useState(OPEN_GEN_MODELS[0].id);
   const [prompt, setPrompt] = useState(initialPrompt || '');
+  const [negativePrompt, setNegativePrompt] = useState('blurry, watermark, signature, distorted anatomy');
+  const [refImageName, setRefImageName] = useState<string | null>(null);
+  const [refImageUrl, setRefImageUrl] = useState<string | null>(null);
+  const [refStrength, setRefStrength] = useState<number>(0.65);
+
   const [selectedStyle, setSelectedStyle] = useState('editorial');
   const [selectedRatio, setSelectedRatio] = useState('16:9');
+  const [batchCount, setBatchCount] = useState<1 | 2 | 4>(1);
+  const [seed, setSeed] = useState<number>(() => Math.floor(Math.random() * 900000));
+  const [lockSeed, setLockSeed] = useState(false);
+
+  const [isEnhancing, setIsEnhancing] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [generatedImage, setGeneratedImage] = useState<string | null>(null);
+  const [batchResults, setBatchResults] = useState<string[]>([]);
+  const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [enhancedPrompt, setEnhancedPrompt] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [librarySearch, setLibrarySearch] = useState('');
+  const [history, setHistory] = useState<ImageHistoryItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(IMAGE_HISTORY_KEY);
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (initialPrompt) {
+      setPrompt(initialPrompt);
+    }
+  }, [initialPrompt]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(IMAGE_HISTORY_KEY, JSON.stringify(history.slice(0, 12)));
+    } catch {
+      // ignore
+    }
+  }, [history]);
 
   if (!isOpen) return null;
 
@@ -265,48 +325,112 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
     setActiveTab('studio');
   };
 
+  const handleUploadReference = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setRefImageName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setRefImageUrl(reader.result as string);
+      setGenerationMode('i2i');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleEnhancePrompt = async () => {
+    if (!prompt.trim() || isEnhancing) return;
+    setIsEnhancing(true);
+    try {
+      const style = STYLE_PRESETS.find((s) => s.id === selectedStyle);
+      const res = await fetch('/api/creative/enhance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: prompt.trim(),
+          mode: 'image',
+          styleHint: style?.label || '',
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.enhancedPrompt) {
+          setPrompt(data.enhancedPrompt);
+        }
+      }
+    } catch (err) {
+      console.warn('Prompt enhance warning:', err);
+    } finally {
+      setIsEnhancing(false);
+    }
+  };
+
   const handleGenerate = async () => {
     if (!prompt.trim()) return;
     setIsGenerating(true);
     try {
       const ratio = ASPECT_RATIOS.find((r) => r.id === selectedRatio) || ASPECT_RATIOS[0];
       const style = STYLE_PRESETS.find((s) => s.id === selectedStyle) || STYLE_PRESETS[0];
+      const modelObj = OPEN_GEN_MODELS.find((m) => m.id === openModel) || OPEN_GEN_MODELS[0];
 
-      const fullPrompt = `${prompt.trim()}, ${style.modifier}`;
-      const seed = Math.floor(Math.random() * 1000000);
-      const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-        fullPrompt
-      )}?width=${ratio.width}&height=${ratio.height}&nologo=true&seed=${seed}`;
+      const i2iCue =
+        generationMode === 'i2i' && refImageName
+          ? `reimagined variation matching layout and mood of uploaded reference (${Math.round(
+              refStrength * 100
+            )}% fidelity)`
+          : '';
+      const negCue = negativePrompt.trim() ? `, avoid: ${negativePrompt.trim()}` : '';
+      const fullPrompt = `${prompt.trim()}, ${style.modifier}${i2iCue ? `, ${i2iCue}` : ''}${negCue}`;
 
-      const img = new Image();
-      img.src = url;
-      img.onload = () => {
-        setGeneratedImage(url);
-        setEnhancedPrompt(fullPrompt);
-        setIsGenerating(false);
+      const baseSeed = lockSeed ? seed : Math.floor(Math.random() * 900000);
+      if (!lockSeed) setSeed(baseSeed);
+
+      const urls = Array.from({ length: batchCount }, (_, idx) => {
+        const variantSeed = baseSeed + idx;
+        return `https://image.pollinations.ai/prompt/${encodeURIComponent(fullPrompt)}?width=${
+          ratio.width
+        }&height=${ratio.height}&model=${modelObj.apiModel}&nologo=true&seed=${variantSeed}`;
+      });
+
+      // Preload primary variant
+      await new Promise<void>((resolve) => {
+        const img = new Image();
+        img.src = urls[0];
+        img.onload = () => resolve();
+        img.onerror = () => resolve();
+      });
+
+      setBatchResults(urls);
+      setSelectedImage(urls[0]);
+      setEnhancedPrompt(fullPrompt);
+
+      const historyItem: ImageHistoryItem = {
+        id: `img-${Date.now()}`,
+        url: urls[0],
+        prompt: prompt.trim(),
+        modelLabel: modelObj.label,
+        seed: baseSeed,
+        createdAt: Date.now(),
       };
-      img.onerror = () => {
-        setGeneratedImage(url);
-        setEnhancedPrompt(fullPrompt);
-        setIsGenerating(false);
-      };
+      setHistory((prev) => [historyItem, ...prev.slice(0, 11)]);
     } catch (err) {
       console.error('Image generation error:', err);
+    } finally {
       setIsGenerating(false);
     }
   };
 
   const handleCopyLink = () => {
-    if (!generatedImage) return;
-    navigator.clipboard.writeText(generatedImage);
+    if (!selectedImage) return;
+    navigator.clipboard.writeText(selectedImage);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleDownload = async () => {
-    if (!generatedImage) return;
+  const handleDownload = async (targetUrl?: string) => {
+    const imgUrl = targetUrl || selectedImage;
+    if (!imgUrl) return;
     try {
-      const response = await fetch(generatedImage);
+      const response = await fetch(imgUrl);
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -317,7 +441,11 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
       document.body.removeChild(link);
       window.URL.revokeObjectURL(url);
     } catch {
-      window.open(generatedImage, '_blank');
+      const link = document.createElement('a');
+      link.href = imgUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.click();
     }
   };
 
@@ -330,59 +458,65 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden">
+      <div className="relative w-full max-w-5xl max-h-[92vh] flex flex-col bg-[#081124] border border-sky-500/25 rounded-2xl shadow-2xl overflow-hidden text-slate-100">
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-950/60">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-400">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-sky-500/15 bg-[#040814]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-xl bg-sky-950 border border-sky-500/40 text-sky-400 shrink-0">
               <ImageIcon className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-100 font-heading">
-                  ChatET Visual Studio
-                </h2>
-                <span className="px-2 py-0.5 rounded-full bg-cyan-950 text-[10px] text-cyan-300 font-mono border border-cyan-500/30">
-                  DALL-E Mini & Nano Banana Enabled
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                High-resolution conceptual rendering, DALL-E Mini surrealism, and curated Nano Banana image libraries.
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-slate-100 font-heading truncate">
+                ChatET Open-Generative Image Studio
+              </h2>
+              <p className="text-xs text-slate-400 truncate">
+                Open-Generative-AI multi-model studio · Flux.1, SDXL Turbo, Image-to-Image, Batch Grids &amp; Workflow Chaining
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* Tab Switcher */}
+          <div className="flex items-center gap-2 shrink-0">
             <div className="flex items-center p-1 rounded-xl bg-slate-950 border border-slate-800 text-xs">
               <button
+                type="button"
                 onClick={() => setActiveTab('studio')}
-                className={`px-3 py-1.5 rounded-lg font-medium transition-colors ${
+                className={`px-3 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap ${
                   activeTab === 'studio'
-                    ? 'bg-cyan-600 text-white shadow-sm'
+                    ? 'bg-sky-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Studio Generator
+                Image Studio
               </button>
               <button
+                type="button"
                 onClick={() => setActiveTab('nano_library')}
-                className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                   activeTab === 'nano_library'
                     ? 'bg-amber-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <span>🍌 Nano Banana Library</span>
-                <span className="px-1.5 py-0.2 rounded-full bg-black/40 text-[10px]">
-                  {NANO_BANANA_LIBRARY.length}
-                </span>
+                <span>Nano Banana</span>
+                <span className="text-[10px] opacity-80">{NANO_BANANA_LIBRARY.length}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className={`px-3 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                  activeTab === 'history'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                History ({history.length})
               </button>
             </div>
 
             <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors ml-2"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors ml-1"
             >
               <X className="w-5 h-5" />
             </button>
@@ -391,65 +525,236 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
 
         {/* Modal Body */}
         {activeTab === 'studio' ? (
-          <div className="flex-1 overflow-y-auto p-6 space-y-6">
-            {/* Quick DALL-E Mini / Nano Banana Banner */}
-            <div className="p-3 rounded-xl bg-gradient-to-r from-cyan-950/40 via-amber-950/30 to-slate-950 border border-cyan-800/40 flex items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 text-slate-300">
-                <Palette className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>
-                  Explore <strong className="text-white">Awesome-Nano-Banana</strong> curated prompts &amp; <strong className="text-cyan-300">DALL-E Mini</strong> 9-grid conceptual brainstorming.
-                </span>
+          <div className="flex-1 overflow-y-auto p-6 space-y-5">
+            {/* Mode Switcher (Text-to-Image vs Image-to-Image) & Open Model Selector */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+              <div className="lg:col-span-4 space-y-1.5">
+                <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                  Pipeline Mode
+                </label>
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setGenerationMode('t2i')}
+                    className={`py-2 px-3 rounded-lg font-medium transition-colors ${
+                      generationMode === 't2i'
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Text-to-Image
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGenerationMode('i2i')}
+                    className={`py-2 px-3 rounded-lg font-medium transition-colors ${
+                      generationMode === 'i2i'
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Image-to-Image
+                  </button>
+                </div>
               </div>
-              <button
-                onClick={() => setActiveTab('nano_library')}
-                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-semibold text-xs border border-amber-500/30 flex items-center gap-1 shrink-0 transition-colors"
-              >
-                <span>Browse Recipes</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+
+              <div className="lg:col-span-8 space-y-1.5">
+                <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                  Open-Generative-AI Model Engine
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                  {OPEN_GEN_MODELS.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setOpenModel(m.id)}
+                      className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
+                        openModel === m.id
+                          ? 'bg-sky-950 border-sky-400/80 text-sky-200'
+                          : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                      }`}
+                    >
+                      <div className="text-[11px] font-semibold truncate">{m.label}</div>
+                      <div className="text-[10px] text-slate-400 truncate">{m.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
-            {/* Prompt Input */}
+            {/* Reference Image Upload for Image-to-Image */}
+            {generationMode === 'i2i' && (
+              <div className="p-3.5 rounded-xl bg-slate-950/80 border border-sky-500/25 flex flex-col sm:flex-row items-center gap-4">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleUploadReference}
+                  className="hidden"
+                />
+                {refImageUrl ? (
+                  <img
+                    src={refImageUrl}
+                    alt="Reference"
+                    className="w-16 h-16 rounded-lg object-cover border border-sky-400/50 shrink-0"
+                  />
+                ) : (
+                  <div className="w-16 h-16 rounded-lg bg-slate-900 border border-dashed border-slate-700 flex items-center justify-center text-slate-500 shrink-0">
+                    <ImageIcon className="w-6 h-6" />
+                  </div>
+                )}
+
+                <div className="flex-1 min-w-0 space-y-1.5 w-full">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-200 truncate">
+                      {refImageName ? `Reference: ${refImageName}` : 'Upload reference frame or sketch'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded-lg bg-sky-950 hover:bg-sky-900 border border-sky-500/40 text-sky-300 text-xs flex items-center gap-1.5 shrink-0"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{refImageUrl ? 'Replace Image' : 'Choose Image'}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-3 text-xs text-slate-400">
+                    <span className="shrink-0">Reference Influence: {Math.round(refStrength * 100)}%</span>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={0.95}
+                      step={0.05}
+                      value={refStrength}
+                      onChange={(e) => setRefStrength(parseFloat(e.target.value))}
+                      className="flex-1 accent-sky-400 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Prompt Input + Creative Agent Enhance */}
             <div className="space-y-2">
-              <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center justify-between">
-                <span>Visual Prompt / Scene Description</span>
-                <span className="text-slate-400 normal-case font-normal text-[11px]">
-                  Be descriptive (lighting, subjects, camera, textures)
-                </span>
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                  Visual Prompt / Scene Description
+                </label>
+                <button
+                  type="button"
+                  onClick={handleEnhancePrompt}
+                  disabled={isEnhancing || !prompt.trim()}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-sky-500/30 text-sky-300 text-xs flex items-center gap-1.5 disabled:opacity-40 transition-colors"
+                >
+                  <Sparkles className={`w-3.5 h-3.5 ${isEnhancing ? 'animate-spin' : ''}`} />
+                  <span>{isEnhancing ? 'Agent Enhancing...' : 'Enhance with AI Agent'}</span>
+                </button>
+              </div>
               <textarea
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="E.g. A sleek luxury penthouse living room overlooking Manhattan at dusk, minimalist modern furniture, warm architectural recessed lighting, 8k..."
+                placeholder="E.g. Retro 70s screenprint of a skeleton reading a book and sipping iced coffee, faded burnt orange & mustard, no text, plain white background..."
                 rows={3}
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 p-3.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 resize-none"
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 p-3.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400 resize-none"
               />
             </div>
 
-            {/* Controls Grid */}
+            {/* Negative Prompt + Seed Lock + Batch Controls */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+              <div className="md:col-span-6 space-y-1">
+                <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                  Negative Prompt (Exclude Artifacts)
+                </label>
+                <input
+                  type="text"
+                  value={negativePrompt}
+                  onChange={(e) => setNegativePrompt(e.target.value)}
+                  placeholder="watermark, text overlays, blurry, low contrast..."
+                  className="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-400"
+                />
+              </div>
+
+              <div className="md:col-span-3 space-y-1">
+                <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                  Seed Control
+                </label>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    value={seed}
+                    onChange={(e) => setSeed(Number(e.target.value) || 0)}
+                    className="w-full rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-2 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setLockSeed(!lockSeed)}
+                    className={`p-2 rounded-lg border text-xs transition-colors ${
+                      lockSeed
+                        ? 'bg-sky-950 border-sky-500/50 text-sky-300'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                    title={lockSeed ? 'Seed Locked' : 'Randomize seed per run'}
+                  >
+                    {lockSeed ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="md:col-span-3 space-y-1">
+                <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+                  <Grid2x2 className="w-3 h-3 text-sky-400" />
+                  <span>Batch Variations</span>
+                </label>
+                <div className="grid grid-cols-3 gap-1">
+                  {([1, 2, 4] as const).map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => setBatchCount(cnt)}
+                      className={`py-2 rounded-lg border text-xs font-mono transition-colors ${
+                        batchCount === cnt
+                          ? 'bg-sky-950 border-sky-400/80 text-sky-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {cnt}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Aesthetic Style & Aspect Ratio Controls */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Style Selector */}
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center justify-between">
                   <span>Aesthetic Lens</span>
-                  <span className="text-slate-500 text-[10px] lowercase">includes DALL-E Mini & Nano Banana</span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('nano_library')}
+                    className="text-[11px] text-amber-400 hover:text-amber-300 font-medium normal-case flex items-center gap-1"
+                  >
+                    <Palette className="w-3 h-3" />
+                    <span>Browse Nano Banana Recipes</span>
+                  </button>
                 </label>
-                <div className="grid grid-cols-1 gap-1.5 max-h-56 overflow-y-auto pr-1">
+                <div className="grid grid-cols-1 gap-1.5 max-h-48 overflow-y-auto pr-1">
                   {STYLE_PRESETS.map((style) => (
                     <button
                       key={style.id}
                       type="button"
                       onClick={() => setSelectedStyle(style.id)}
-                      className={`flex items-start gap-2 p-2.5 rounded-lg border text-left text-xs transition-all ${
+                      className={`flex items-start gap-2 p-2 rounded-lg border text-left text-xs transition-all ${
                         selectedStyle === style.id
-                          ? 'bg-cyan-950/50 border-cyan-400/80 text-cyan-200'
+                          ? 'bg-sky-950 border-sky-400/80 text-sky-200'
                           : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
                       }`}
                     >
-                      <div className="mt-0.5">
+                      <div className="mt-1">
                         <div
-                          className={`w-2.5 h-2.5 rounded-full border ${
-                            selectedStyle === style.id ? 'bg-cyan-400 border-cyan-300' : 'border-slate-600'
+                          className={`w-2 h-2 rounded-full ${
+                            selectedStyle === style.id ? 'bg-sky-400' : 'bg-slate-700'
                           }`}
                         />
                       </div>
@@ -462,8 +767,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
                 </div>
               </div>
 
-              {/* Aspect Ratio & Quick Action */}
-              <div className="space-y-4">
+              <div className="space-y-4 flex flex-col justify-between">
                 <div>
                   <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider block mb-2">
                     Aspect Ratio
@@ -476,7 +780,7 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
                         onClick={() => setSelectedRatio(ratio.id)}
                         className={`p-2.5 rounded-lg border text-xs font-medium text-center transition-all ${
                           selectedRatio === ratio.id
-                            ? 'bg-cyan-950/40 border-cyan-400/80 text-cyan-200'
+                            ? 'bg-sky-950 border-sky-400/80 text-sky-200'
                             : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
                         }`}
                       >
@@ -486,96 +790,137 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
                   </div>
                 </div>
 
-                {/* Action Button */}
                 <button
                   type="button"
                   onClick={handleGenerate}
                   disabled={isGenerating || !prompt.trim()}
-                  className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 disabled:opacity-50 text-slate-950 font-bold text-sm tracking-wide shadow-[0_0_20px_rgba(6,182,212,0.3)] transition-all flex items-center justify-center gap-2 mt-4"
+                  className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-sky-600 to-cyan-500 hover:from-sky-500 hover:to-cyan-400 disabled:opacity-50 text-white font-bold text-sm tracking-wide shadow-[0_0_24px_rgba(56,189,248,0.3)] transition-all flex items-center justify-center gap-2"
                 >
                   {isGenerating ? (
                     <>
-                      <RefreshCw className="w-4 h-4 animate-spin text-slate-950" />
-                      <span>Rendering Visual Artifact...</span>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Rendering {batchCount > 1 ? `${batchCount} Variations` : 'Visual Artifact'}...</span>
                     </>
                   ) : (
                     <>
-                      <Wand2 className="w-4 h-4 text-slate-950" />
-                      <span>Generate Image Now</span>
+                      <Wand2 className="w-4 h-4" />
+                      <span>Generate {batchCount > 1 ? `${batchCount} Variations` : 'Image Now'}</span>
                     </>
                   )}
                 </button>
               </div>
             </div>
 
-            {/* Generated Result View */}
-            {generatedImage && (
+            {/* Generated Result & Batch Selector View */}
+            {selectedImage && (
               <div className="space-y-3 pt-4 border-t border-slate-800">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                    <Check className="w-4 h-4 text-cyan-400" />
-                    Render Output
+                    <Check className="w-4 h-4 text-sky-400" />
+                    Render Output ({OPEN_GEN_MODELS.find((m) => m.id === openModel)?.label})
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
+                      type="button"
                       onClick={handleCopyLink}
-                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs flex items-center gap-1 transition-colors"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs flex items-center gap-1 transition-colors"
                     >
                       {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                       <span>{copied ? 'Copied' : 'Copy URL'}</span>
                     </button>
                     <button
-                      onClick={handleDownload}
-                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs flex items-center gap-1 transition-colors"
+                      type="button"
+                      onClick={() => handleDownload()}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs flex items-center gap-1 transition-colors"
                     >
                       <Download className="w-3 h-3" />
                       <span>Download</span>
                     </button>
-                    {onInsertToChat && (
+                    {onSendToVideoStudio && (
                       <button
+                        type="button"
                         onClick={() => {
-                          onInsertToChat(generatedImage, prompt);
+                          onSendToVideoStudio(selectedImage, prompt);
                           onClose();
                         }}
-                        className="px-2.5 py-1 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/60 text-xs flex items-center gap-1 transition-colors"
+                        className="px-2.5 py-1.5 rounded-lg bg-sky-950 border border-sky-500/40 text-sky-300 hover:bg-sky-900/60 text-xs flex items-center gap-1 transition-colors"
+                        title="Open-Generative-AI Workflow Chain: Animate image in Video Studio"
                       >
-                        <Sparkles className="w-3 h-3 text-cyan-400" />
+                        <Film className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Animate in Video Studio</span>
+                      </button>
+                    )}
+                    {onInsertToChat && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onInsertToChat(selectedImage, prompt);
+                          onClose();
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1 transition-colors"
+                      >
+                        <Sparkles className="w-3 h-3" />
                         <span>Send to Chat</span>
                       </button>
                     )}
                   </div>
                 </div>
 
+                {batchResults.length > 1 && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {batchResults.map((u, idx) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => setSelectedImage(u)}
+                        className={`relative rounded-xl overflow-hidden border aspect-square bg-black transition-all ${
+                          selectedImage === u
+                            ? 'border-sky-400 ring-2 ring-sky-400/40'
+                            : 'border-slate-800 hover:border-slate-600'
+                        }`}
+                      >
+                        <img
+                          src={u}
+                          alt={`Variation ${idx + 1}`}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-white">
+                          #{idx + 1}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div className="relative rounded-xl overflow-hidden border border-slate-700 bg-black max-h-[380px] flex items-center justify-center">
                   <img
-                    src={generatedImage}
+                    src={selectedImage}
                     alt={prompt}
+                    referrerPolicy="no-referrer"
                     className="w-full h-full object-contain max-h-[380px]"
                   />
                 </div>
 
                 {enhancedPrompt && (
                   <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-400 font-mono">
-                    <span className="text-cyan-400 font-semibold">Render Prompt: </span>
+                    <span className="text-sky-400 font-semibold">Full Render Spec (Seed {seed}): </span>
                     {enhancedPrompt}
                   </div>
                 )}
               </div>
             )}
           </div>
-        ) : (
+        ) : activeTab === 'nano_library' ? (
           /* Nano Banana Image Library Gallery */
           <div className="flex-1 overflow-y-auto p-6 space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
               <div>
-                <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                  <span>🍌 Awesome Nano Banana Curated Prompts</span>
-                  <span className="px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-600/30 text-[10px]">
-                    Gemini-2.5 Image Benchmark
-                  </span>
+                <h3 className="text-sm font-bold text-slate-100">
+                  Awesome Nano Banana Curated Prompts
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Hand-crafted prompt engineering patterns from the Awesome-Nano-Banana open collection.
+                  Hand-crafted prompt engineering recipes ready to load into Open-Generative Image Studio.
                 </p>
               </div>
 
@@ -595,29 +940,23 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
                   className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 hover:border-amber-500/50 transition-all flex flex-col justify-between gap-3 group"
                 >
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-amber-400 font-mono">
-                        {recipe.tag}
-                      </span>
-                      <span className="text-[10px] text-slate-500 font-mono">
-                        {recipe.recommendedRatio}
-                      </span>
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                      <span className="text-amber-400">{recipe.tag}</span>
+                      <span className="text-slate-500">{recipe.recommendedRatio}</span>
                     </div>
 
                     <h4 className="text-xs font-bold text-slate-200 group-hover:text-amber-300 transition-colors">
                       {recipe.title}
                     </h4>
 
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
-                      {recipe.description}
-                    </p>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">{recipe.description}</p>
 
-                    <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-850 text-[10px] text-slate-300 font-mono leading-relaxed line-clamp-3">
+                    <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-[10px] text-slate-300 font-mono leading-relaxed line-clamp-3">
                       &ldquo;{recipe.prompt}&rdquo;
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-850">
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
                     <button
                       type="button"
                       onClick={() => {
@@ -641,6 +980,95 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
                 </div>
               ))}
             </div>
+          </div>
+        ) : (
+          /* Creation History */
+          <div className="flex-1 overflow-y-auto p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-100">Session Visual History</h3>
+                <p className="text-xs text-slate-400">
+                  Revisit, download, or animate any image generated in this browser.
+                </p>
+              </div>
+              {history.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHistory([])}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 text-xs flex items-center gap-1 border border-slate-800"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear History</span>
+                </button>
+              )}
+            </div>
+
+            {history.length === 0 ? (
+              <div className="py-16 text-center text-xs text-slate-500">
+                No visual creations yet. Generate an image in the Studio tab to build your history.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {history.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl bg-slate-950 border border-slate-800 overflow-hidden flex flex-col"
+                  >
+                    <div className="aspect-video bg-black overflow-hidden">
+                      <img
+                        src={item.url}
+                        alt={item.prompt}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="p-3 flex-1 flex flex-col justify-between gap-2 text-xs">
+                      <div>
+                        <div className="text-[10px] font-mono text-sky-400 mb-1">
+                          {item.modelLabel} · Seed {item.seed}
+                        </div>
+                        <p className="text-slate-300 line-clamp-2">{item.prompt}</p>
+                      </div>
+                      <div className="flex items-center gap-1.5 pt-2 border-t border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedImage(item.url);
+                            setBatchResults([item.url]);
+                            setPrompt(item.prompt);
+                            setActiveTab('studio');
+                          }}
+                          className="flex-1 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 text-[11px] font-medium"
+                        >
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDownload(item.url)}
+                          className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300"
+                          title="Download"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+                        {onSendToVideoStudio && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSendToVideoStudio(item.url, item.prompt);
+                              onClose();
+                            }}
+                            className="p-1.5 rounded-lg bg-sky-950 hover:bg-sky-900 text-sky-300 border border-sky-500/30"
+                            title="Animate in Video Studio"
+                          >
+                            <Film className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

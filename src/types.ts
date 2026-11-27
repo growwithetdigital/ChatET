@@ -35,6 +35,31 @@ export interface MemoryItem {
   createdAt: number;
 }
 
+export interface SamplingValves {
+  temperature: number;
+  topP: number;
+  maxOutputTokens: number;
+  autoArtifacts: boolean;
+  showTreeControls: boolean;
+}
+
+export interface MessageAlternative {
+  id: string;
+  content: string;
+  timestamp: number;
+  sources?: GroundingSource[];
+  rating?: 'up' | 'down' | null;
+  samplingParams?: Partial<SamplingValves>;
+  label?: string;
+}
+
+export interface ArtifactItem {
+  id: string;
+  title: string;
+  language: string;
+  code: string;
+}
+
 export interface Message {
   id: string;
   role: 'user' | 'model';
@@ -44,6 +69,12 @@ export interface Message {
   isStreaming?: boolean;
   attachments?: FileAttachment[];
   sources?: GroundingSource[];
+  // LAION Open-Assistant conversation tree & RLHF preference fields
+  rating?: 'up' | 'down' | null;
+  alternatives?: MessageAlternative[];
+  activeAltIndex?: number;
+  parentMessageId?: string;
+  samplingParams?: Partial<SamplingValves>;
 }
 
 export interface Thread {
@@ -80,3 +111,44 @@ export interface RuleItem {
   summary: string;
   standard: string;
 }
+
+export type BaseVoicePersona = 'Charon' | 'Fenrir' | 'Kore' | 'Zephyr' | 'Puck';
+
+export interface ClonedVoiceProfile {
+  id: string;
+  name: string;
+  baseVoice: BaseVoicePersona;
+  stylePrompt: string;
+  description: string;
+  tags: string[];
+  sampleDurationSec?: number;
+  createdAt: number;
+}
+
+export interface GeneratedAudioItem {
+  id: string;
+  mode: 'tts' | 'sfx' | 'sts' | 'dialogue';
+  title: string;
+  voiceLabel: string;
+  audioUrl: string;
+  durationLabel?: string;
+  createdAt: number;
+}
+
+export interface ProceduralSfxLayer {
+  waveform: 'sine' | 'square' | 'sawtooth' | 'triangle' | 'noise';
+  startFreq: number;
+  endFreq: number;
+  gain: number;
+  attack: number;
+  decay: number;
+  filterFreq?: number;
+  filterType?: 'lowpass' | 'highpass' | 'bandpass';
+}
+
+export interface ProceduralSfxPlan {
+  title: string;
+  durationSec: number;
+  layers: ProceduralSfxLayer[];
+}
+
