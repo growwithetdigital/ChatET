@@ -34,6 +34,7 @@ export async function streamChatDirectFallback(params: {
   customEt?: any;
   memoryItems?: any[];
   modelId?: ArenaModelId;
+  customModelSpec?: any;
   samplingParams?: {
     temperature?: number;
     topP?: number;
@@ -62,6 +63,7 @@ export async function streamChatDirectFallback(params: {
           customEt: params.customEt,
           memoryItems: params.memoryItems,
           modelId: params.modelId || 'auto',
+          customModelSpec: params.customModelSpec,
           samplingParams: params.samplingParams,
           clientLocalTime: getLivePacificTimeString(),
         }),

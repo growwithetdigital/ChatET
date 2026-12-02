@@ -26,6 +26,7 @@ export const InlineChatVideoCard: React.FC<InlineChatVideoCardProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const loadedImgsRef = useRef<HTMLImageElement[]>([]);
   const rafRef = useRef<number | null>(null);
+  const progressRef = useRef(0);
 
   const [imagesReady, setImagesReady] = useState(false);
   const [isPlaying, setIsPlaying] = useState(true);
@@ -172,22 +173,28 @@ export const InlineChatVideoCard: React.FC<InlineChatVideoCardProps> = ({
     ctx.fillText(caption, Math.round(w * 0.035), h - Math.round(h * 0.055));
   };
 
-  // Playback loop
   useEffect(() => {
-    drawCompositeFrame(progress);
-  }, [imagesReady, progress, videoSpec]);
+    if (!isPlaying) {
+      drawCompositeFrame(progress);
+    }
+  }, [imagesReady, progress, videoSpec, isPlaying]);
 
   useEffect(() => {
     if (!isPlaying || !imagesReady) return;
     let startTimestamp: number | null = null;
-    const initialProgress = progress;
+    let lastUiSync = 0;
+    const initialProgress = progressRef.current;
 
     const step = (ts: number) => {
       if (startTimestamp === null) startTimestamp = ts - initialProgress * durationMs;
       const elapsed = (ts - startTimestamp) % durationMs;
       const nextP = elapsed / durationMs;
-      setProgress(nextP);
+      progressRef.current = nextP;
       drawCompositeFrame(nextP);
+      if (ts - lastUiSync > 60) {
+        lastUiSync = ts;
+        setProgress(nextP);
+      }
       rafRef.current = requestAnimationFrame(step);
     };
 

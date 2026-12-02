@@ -183,20 +183,52 @@ Format outputs in clean, copy-pasteable numbered lists with bold labels, explici
       {
         id: 'file-budderfly-playbook',
         name: 'Budderfly_Collection_Prompts_Playbook.md',
-        size: 1650,
+        size: 2850,
         type: 'text/markdown',
-        textContent: `# Budderfly Collection — 4-Stage POD & Etsy Launch Workflow
-1. Concept & Art Generation:
-   - Core Niches: Books, Coffee, Silly Humor (plus seasonal drops like Halloween / Fall / Holiday).
-   - Mandatory Visual Prompt Signature: "retro vintage screen print style, faded 70s colors, no text, no lettering in the image, isolate on a plain white background"
-2. Etsy SEO Spec:
-   - Title: < 140 characters, front-loaded with primary buyer search terms.
-   - Tags: 13 tags per listing, strictly under 20 characters each.
-   - Description: Exactly 2 paragraphs per listing, formatted as a numbered list (1-10) for fast copy-paste.
-3. Pinterest Traffic Engine:
-   - Pin Title + Pin Description for all 10 listings mirroring the core Etsy SEO seed keywords.
-4. Short-Form Video (TikTok & Reels):
-   - 15-second tight visual script showing off the shirt with timecoded hook, print close-up, and CTA.`,
+        textContent: `# Budderfly Collection — Core 4-Stage Prompts & Creative Brief
+
+## Stage 1: Trend-Riding POD Concept & 70s Screen-Print Generator
+"You are a print-on-demand strategist. I'm building a Halloween shop across three niches: books, coffee, and silly humor. Based on these screenshots of current Etsy Halloween bestsellers, write me 10 original design concepts that ride these trends without copying anyone. For each concept, write an image generation prompt: retro vintage screen print style, faded 70s colors, no text, no lettering in the image, isolate on a plain white background."
+
+### Art Direction Constraints (Non-Negotiable)
+- Core Niches: Books, Coffee, Silly Humor (adaptable for seasonal/evergreen drops).
+- Mandatory Prompt Tail: \`retro vintage screen print style, faded 70s colors, no text, no lettering in the image, isolate on a plain white background\`
+- Color Palette Bias: Burnt orange, mustard yellow, faded avocado/sage teal, warm cream/espresso brown, distressed halftone texture.
+- Zero typography inside the graphic artwork itself so shirts print cleanly and work across garments.
+
+## Stage 2: Etsy SEO 10-Listing Generator
+"You're an Etsy SEO expert, and here are 10 Halloween shirt designs. For each one, write an Etsy title under 140 characters front-loading buyer search terms, 13 tags under 20 characters each, and a two-paragraph description. Format as a numbered list I can copy per listing."
+
+## Stage 3: Pinterest Pin Multiplier
+"Write a Pinterest pin title and description for each of these 10 listings using the same keywords."
+
+## Stage 4: 15-Second TikTok & Reels Showcase Script
+"Write me a 15-second video script showing off this shirt for TikTok and Reels."`,
+      },
+      {
+        id: 'file-budderfly-seo-specs',
+        name: 'Budderfly_Etsy_SEO_and_Video_Specs.md',
+        size: 2150,
+        type: 'text/markdown',
+        textContent: `# Budderfly Collection — Etsy SEO, Pinterest & Short-Form Video Specs
+
+## Etsy Listing Formatting Checklist
+1. Output strictly as a numbered list (**1 to 10**) ready to copy-paste per listing.
+2. **Etsy Title**: Strictly **< 140 characters**. Always front-load highest-intent buyer keywords (Subject + Aesthetic + Product Type + Gift Hook) and append character count e.g. \`[128 chars]\`.
+3. **13 Etsy Tags**: Comma-separated, multi-word long-tail phrases. **Every single tag MUST be <= 20 characters** (counting spaces). Never output a tag over 20 chars.
+4. **Description**:
+   - Paragraph 1: Emotional niche hook + woven search keywords.
+   - Paragraph 2: Soft tee feel, distressed 70s screen-print finish, unisex relaxed fit, easy care.
+
+## Pinterest Pin Alignment Formula
+- **Pin Title** (< 100 chars): Mirrors the Etsy title's primary seed terms.
+- **Pin Description** (2-3 tight sentences): Natural keyword weave + gift/outfit styling hook + CTA.
+
+## 15-Second TikTok / Reels Beat Template
+- **0:00–0:03 Hook**: Pattern-interrupt framing + relatable niche text overlay.
+- **0:03–0:08 Reveal & Close-Up**: Natural light chest-print close-up showing 70s halftone texture.
+- **0:08–0:12 Niche Styling**: Quick outfit/coffee/bookshop transition.
+- **0:12–0:15 CTA**: Clear link-in-bio / Etsy shop prompt + caption + targeted hashtags.`,
       },
     ],
   },
@@ -395,7 +427,7 @@ export const DEFAULT_MEMORY_ITEMS: MemoryItem[] = [
   {
     id: 'mem-bio-3',
     category: 'business',
-    content: 'Active ventures include the Budderfly Collection Etsy / print-on-demand shop (niches: books, coffee, silly humor; retro vintage 70s screen-print style) and an independent media/documentary studio in development.',
+    content: 'Active ventures include an Etsy print-on-demand storefront (Budderfly Collection) and an independent media/documentary studio in development.',
     createdAt: Date.now() - 1000 * 60 * 60 * 24 * 30,
   },
   {
@@ -424,15 +456,30 @@ export function getCustomETs(): CustomET[] {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        // Ensure any newly added built-in Custom ETs (like Budderfly POD Studio) are present
-        const existingIds = new Set(parsed.map((et: CustomET) => et.id));
+        const defaultMap = new Map(DEFAULT_CUSTOM_ETS.map((d) => [d.id, d]));
+        // Upgrade built-in ETs (such as Budderfly POD Studio) if new knowledge files were added while keeping user-added files
+        const upgraded = parsed.map((et: CustomET) => {
+          const builtIn = defaultMap.get(et.id);
+          if (!builtIn || !et.isBuiltIn) return et;
+          const existingFileIds = new Set((et.files || []).map((f) => f.id));
+          const newBuiltInFiles = (builtIn.files || []).filter((f) => !existingFileIds.has(f.id));
+          const refreshedBuiltInFiles = (et.files || []).map((f) => {
+            const match = (builtIn.files || []).find((bf) => bf.id === f.id);
+            return match || f;
+          });
+          return {
+            ...et,
+            instructions: builtIn.instructions,
+            starterPrompts: builtIn.starterPrompts,
+            files: [...refreshedBuiltInFiles, ...newBuiltInFiles],
+          };
+        });
+
+        const existingIds = new Set(upgraded.map((et: CustomET) => et.id));
         const missingBuiltIns = DEFAULT_CUSTOM_ETS.filter((et) => !existingIds.has(et.id));
-        if (missingBuiltIns.length > 0) {
-          const merged = [...missingBuiltIns, ...parsed];
-          localStorage.setItem(CUSTOM_ETS_KEY, JSON.stringify(merged));
-          return merged;
-        }
-        return parsed;
+        const merged = missingBuiltIns.length > 0 ? [...missingBuiltIns, ...upgraded] : upgraded;
+        localStorage.setItem(CUSTOM_ETS_KEY, JSON.stringify(merged));
+        return merged;
       }
     }
   } catch (e) {

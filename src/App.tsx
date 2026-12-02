@@ -25,6 +25,7 @@ import {
   SlidersHorizontal,
   GitFork,
   Image as ImageIcon,
+  X,
 } from 'lucide-react';
 import {
   Message,
@@ -38,10 +39,16 @@ import {
   ArtifactItem,
   MessageAlternative,
   ArenaModelId,
+  ArenaModelOption,
   ClaimAuditResult,
 } from './types';
-import { getArenaModelOption } from './data/arenaModels';
-import { ArenaModelSelector } from './components/ArenaModelSelector';
+import {
+  getArenaModelOption,
+  getCustomOpenLlmModels,
+  saveCustomOpenLlmModel,
+  deleteCustomOpenLlmModel,
+} from './data/arenaModels';
+import { ArenaModelSelector, ProviderAvailability } from './components/ArenaModelSelector';
 import { TAILORED_PROMPTS } from './data/constants';
 import { ChatMessage } from './components/ChatMessage';
 import { SidebarThreads, WorkspaceTab } from './components/SidebarThreads';
@@ -121,40 +128,46 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('chat');
 
   const [threads, setThreads] = useState<Thread[]>(() => {
+    const freshCoreThread: Thread = {
+      id: `thread-${Date.now()}`,
+      title: 'New ChatET Session',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      focusArea: 'all',
+      messages: [],
+    };
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+          // Reuse an existing empty Core ChatET thread if already first, otherwise open a fresh Core prompt
+          const first = parsed[0];
+          if (first && (!first.messages || first.messages.length === 0) && !first.customEtId) {
+            return [{ ...first, pinned: false }, ...parsed.slice(1)];
+          }
+          // Keep past sessions (including Custom ETs) in history while opening clean & ready for a new prompt
+          const pruned = parsed.filter(
+            (t: Thread) => (t.messages && t.messages.length > 0) || Boolean(t.customEtId)
+          );
+          return [freshCoreThread, ...pruned];
         }
       }
     } catch (e) {
       console.error('Failed to load threads from localStorage', e);
     }
-    return [
-      {
-        id: 'thread-default',
-        title: 'New ChatET Session',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        focusArea: 'all',
-        messages: [],
-        pinned: true,
-      },
-    ];
+    return [freshCoreThread];
   });
 
   const [activeThreadId, setActiveThreadId] = useState<string>(() => {
-    return threads[0]?.id || 'thread-default';
+    return threads[0]?.id || `thread-${Date.now()}`;
   });
+  const activeThreadIdRef = useRef<string>(activeThreadId);
+  activeThreadIdRef.current = activeThreadId;
 
-  // Custom ETs & Memory Bank state
+  // Custom ETs & Memory Bank state (Core ChatET is active on boot; Custom ETs open on demand)
   const [customEts, setCustomEts] = useState<CustomET[]>(getCustomETs);
-  const [activeEtId, setActiveEtId] = useState<string | null>(() => {
-    const active = threads.find((t) => t.id === (threads[0]?.id || 'thread-default'));
-    return active?.customEtId || null;
-  });
+  const [activeEtId, setActiveEtId] = useState<string | null>(null);
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>(getMemoryItems);
 
   // Firebase Auth state
@@ -212,8 +225,14 @@ export default function App() {
     return 'auto';
   });
   const [arenaMode, setArenaMode] = useState(false);
-  const [arenaModelA, setArenaModelA] = useState<ArenaModelId>('auto');
-  const [arenaModelB, setArenaModelB] = useState<ArenaModelId>('hydrogen-deep');
+  const [arenaModelA, setArenaModelA] = useState<ArenaModelId>('chatgpt-4o');
+  const [arenaModelB, setArenaModelB] = useState<ArenaModelId>('claude-sonnet-4');
+  const [customOpenLlmModels, setCustomOpenLlmModels] = useState<ArenaModelOption[]>(() =>
+    getCustomOpenLlmModels()
+  );
+  const [providerAvailability, setProviderAvailability] = useState<ProviderAvailability | undefined>(
+    undefined
+  );
   const [composerMode, setComposerMode] = useState<'chat' | 'image' | 'video'>('chat');
   const [chatAspectRatio, setChatAspectRatio] = useState<'16:9' | '1:1' | '4:3' | '9:16'>('16:9');
 
@@ -224,6 +243,19 @@ export default function App() {
       // ignore
     }
   }, [selectedModelId]);
+
+  useEffect(() => {
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.providers) {
+          setProviderAvailability(data.providers);
+        }
+      })
+      .catch(() => {
+        // ignore offline check
+      });
+  }, []);
 
   // Chat & Grounding state
   const [input, setInput] = useState('');
@@ -328,6 +360,16 @@ export default function App() {
               messages: activeStreamingMsgs || cloudMsgs,
             };
           });
+
+          // Keep the user's open fresh blank prompt session pinned at index 0 so cloud sync never pulls them into an old thread
+          const currentActive = prev.find((pt) => pt.id === activeThreadIdRef.current);
+          if (
+            currentActive &&
+            currentActive.messages.length === 0 &&
+            !merged.some((m) => m.id === currentActive.id)
+          ) {
+            return [currentActive, ...merged];
+          }
 
           return merged;
         });
@@ -727,8 +769,9 @@ export default function App() {
     const startTs = Date.now();
     let accumulatedText = '';
     let latestSources: GroundingSource[] | undefined = undefined;
+    const modelOption = getArenaModelOption(params.modelId, customOpenLlmModels);
     let resolvedMeta: { modelUsed?: string; modelLabel?: string; latencyMs?: number } = {
-      modelLabel: getArenaModelOption(params.modelId).label,
+      modelLabel: modelOption.label,
     };
 
     try {
@@ -746,6 +789,7 @@ export default function App() {
           memoryItems: params.memoryPayload,
           samplingParams: params.samplingPayload,
           modelId: params.modelId,
+          customModelSpec: modelOption,
           clientLocalTime: getLivePacificTimeString(),
         }),
         signal: params.signal,
@@ -806,6 +850,7 @@ export default function App() {
           memoryItems: params.memoryPayload,
           samplingParams: params.samplingPayload,
           modelId: params.modelId,
+          customModelSpec: modelOption,
           onChunk: (delta, sourcesUpdate, meta) => {
             if (delta) accumulatedText += delta;
             if (Array.isArray(sourcesUpdate) && sourcesUpdate.length > 0) {
@@ -822,7 +867,7 @@ export default function App() {
       text: accumulatedText || 'Analysis complete.',
       sources: latestSources,
       modelUsed: resolvedMeta.modelUsed,
-      modelLabel: resolvedMeta.modelLabel || getArenaModelOption(params.modelId).label,
+      modelLabel: resolvedMeta.modelLabel || modelOption.label,
       latencyMs: resolvedMeta.latencyMs ?? Date.now() - startTs,
     };
   };
@@ -929,8 +974,10 @@ export default function App() {
             attachments: attachmentsToSend,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'High-res image generation failed');
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data) {
+          throw new Error(data?.error || `Image service unavailable (HTTP ${res.status})`);
+        }
 
         const finalizedMsg: Message = {
           ...placeholderImgMsg,
@@ -1007,8 +1054,10 @@ export default function App() {
             attachments: attachmentsToSend,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'In-chat video generation failed');
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data) {
+          throw new Error(data?.error || `Video service unavailable (HTTP ${res.status})`);
+        }
 
         const finalizedMsg: Message = {
           ...placeholderVidMsg,
@@ -1047,9 +1096,9 @@ export default function App() {
     }
 
     // 3. Standard Single-Model OR Side-by-Side Arena Battle Chat
-    const leftOpt = getArenaModelOption(arenaModelA);
-    const rightOpt = getArenaModelOption(arenaModelB);
-    const activeOpt = getArenaModelOption(selectedModelId);
+    const leftOpt = getArenaModelOption(arenaModelA, customOpenLlmModels);
+    const rightOpt = getArenaModelOption(arenaModelB, customOpenLlmModels);
+    const activeOpt = getArenaModelOption(selectedModelId, customOpenLlmModels);
 
     const placeholderModelMessage: Message = arenaMode && !isVoiceMode
       ? {
@@ -1414,8 +1463,14 @@ export default function App() {
     const leftModelId: ArenaModelId = targetMsg.modelId || selectedModelId;
     const rightModelId: ArenaModelId =
       compareModelId ||
-      (leftModelId === 'hydrogen-deep' ? 'hydrogen-verified' : 'hydrogen-deep');
-    const rightOpt = getArenaModelOption(rightModelId);
+      (leftModelId.startsWith('claude')
+        ? 'chatgpt-4o'
+        : leftModelId.startsWith('chatgpt')
+        ? 'claude-sonnet-4'
+        : leftModelId.startsWith('deepseek')
+        ? 'claude-sonnet-4'
+        : 'claude-sonnet-4');
+    const rightOpt = getArenaModelOption(rightModelId, customOpenLlmModels);
     const targetThreadId = activeThread.id;
 
     // Put message into active comparison layout immediately
@@ -1432,7 +1487,7 @@ export default function App() {
                     active: true,
                     left: {
                       modelId: leftModelId,
-                      modelLabel: m.modelLabel || getArenaModelOption(leftModelId).label,
+                      modelLabel: m.modelLabel || getArenaModelOption(leftModelId, customOpenLlmModels).label,
                       modelUsed: m.modelUsed,
                       content: m.content,
                       sources: m.sources,
@@ -1600,8 +1655,8 @@ export default function App() {
           rightAnswer: msg.arenaComparison.right.content,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Synthesis failed');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error(data?.error || `Synthesis failed (HTTP ${res.status})`);
 
       setThreads((prev) =>
         prev.map((t) =>
@@ -2167,7 +2222,7 @@ export default function App() {
             setActiveEtId(selected.customEtId || null);
           }
         }}
-        onNewThread={() => handleNewThread(activeEtId)}
+        onNewThread={() => handleNewThread(null)}
         onDeleteThread={handleDeleteThread}
         onTogglePin={handleTogglePin}
         isOpen={sidebarOpen}
@@ -2241,6 +2296,17 @@ export default function App() {
                 setArenaModelA(a);
                 setArenaModelB(b);
               }}
+              customModels={customOpenLlmModels}
+              onAddCustomModel={(model) => {
+                const updated = saveCustomOpenLlmModel(model);
+                setCustomOpenLlmModels(updated);
+              }}
+              onDeleteCustomModel={(id) => {
+                const updated = deleteCustomOpenLlmModel(id);
+                setCustomOpenLlmModels(updated);
+                if (selectedModelId === id) setSelectedModelId('auto');
+              }}
+              providerAvailability={providerAvailability}
             />
 
             <CustomEtSelector
@@ -2455,9 +2521,9 @@ export default function App() {
             </button>
 
             <button
-              onClick={() => handleNewThread(activeEtId)}
+              onClick={() => handleNewThread(null)}
               className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-cyan-500 hover:from-cyan-500 hover:to-cyan-400 text-xs font-semibold text-white transition-all flex items-center gap-1 whitespace-nowrap"
-              title="Start new conversation"
+              title="Start a clean new ChatET conversation"
             >
               <Plus className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">New Chat</span>
@@ -2566,18 +2632,18 @@ export default function App() {
             )}
 
             {activeThread.messages.length === 0 ? (
-              /* Familiar Gemini-Style Minimal Homescreen with Uncropped 3:4 ChatET Cosmic Artwork */
+              /* Clean Gemini / ChatGPT Homescreen with Uncropped 3:4 ChatET Artwork */
               <div className="flex-1 overflow-y-auto px-3 sm:px-6 flex flex-col items-center justify-center py-4 sm:pb-10">
                 <div className="w-full max-w-3xl mx-auto flex flex-col items-center">
                   <div className="mb-3 sm:mb-4 relative flex justify-center">
                     {!heroImgError ? (
-                      <div className="w-36 sm:w-44 md:w-48 aspect-[3/4] max-h-[28dvh] sm:max-h-[34dvh] rounded-2xl overflow-hidden border border-sky-400/40 shadow-[0_0_40px_rgba(56,189,248,0.28)] bg-[#040814] flex items-center justify-center">
+                      <div className="h-36 sm:h-48 aspect-[3/4] rounded-2xl overflow-hidden border border-sky-400/40 shadow-[0_0_40px_rgba(56,189,248,0.28)] shrink-0">
                         <img
                           src="/assets/aistudio/Gemini_Generated_Image_w89zfpw89zfpw89z_ca745922.jpeg"
                           alt="ChatET — The AI Assistant"
                           referrerPolicy="no-referrer"
                           onError={() => setHeroImgError(true)}
-                          className="w-full h-full object-contain"
+                          className="block w-full h-full object-cover object-center"
                         />
                       </div>
                     ) : (
@@ -2589,18 +2655,18 @@ export default function App() {
                     )}
                   </div>
 
-                  <h1 className="text-xl sm:text-3xl md:text-4xl font-semibold font-heading text-white tracking-tight text-center mb-1">
-                    {activeCustomEt ? `Hi Eric · ${activeCustomEt.name}` : 'Hi Eric, where should we start?'}
+                  <h1 className="text-xl sm:text-3xl font-semibold font-heading text-white tracking-tight text-center mb-1">
+                    {activeCustomEt ? activeCustomEt.name : 'Hi Eric, what can I help with?'}
                   </h1>
 
-                  <p className="text-xs sm:text-sm text-slate-400 text-center max-w-lg mb-4 sm:mb-5">
+                  <p className="text-xs sm:text-sm text-slate-400 text-center max-w-lg mb-5">
                     {activeCustomEt?.tagline ||
                       (arenaMode
-                        ? `Arena Battle Ready: ${getArenaModelOption(arenaModelA).shortLabel} vs ${getArenaModelOption(arenaModelB).shortLabel}`
-                        : 'Chat, compare models side-by-side, or generate high-res images & video right here.')}
+                        ? `Arena Battle: ${getArenaModelOption(arenaModelA, customOpenLlmModels).shortLabel} vs ${getArenaModelOption(arenaModelB, customOpenLlmModels).shortLabel}`
+                        : 'Ask anything, compare models, or generate images & video right inside chat.')}
                   </p>
 
-                  {/* Centered Gemini Composer + Slash Command Palette */}
+                  {/* Centered Clean Gemini / ChatGPT Composer + Slash Command Palette */}
                   <div className="w-full relative">
                     {slashCommands.length > 0 && (
                       <div className="mb-2 w-full rounded-2xl bg-[#0a1326] border border-sky-500/30 shadow-[0_12px_36px_rgba(0,0,0,0.65)] overflow-hidden z-40">
@@ -2648,49 +2714,28 @@ export default function App() {
                       disabled={isStreaming}
                     />
 
-                    <div className="relative flex flex-col rounded-3xl bg-[#081124]/95 border border-sky-500/25 focus-within:border-sky-400/75 shadow-[0_8px_32px_rgba(4,8,20,0.5)] transition-all p-2.5 sm:p-3.5">
-                      {/* Segmented Composer Mode: Chat | Image | Video + Aspect Ratio */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 pb-2 mb-1.5 border-b border-sky-500/15">
-                        <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-950/90 border border-slate-800 text-[11px]">
-                          <button
-                            type="button"
-                            onClick={() => setComposerMode('chat')}
-                            className={`px-2.5 py-1 rounded-lg font-medium transition-colors flex items-center gap-1 ${
-                              composerMode === 'chat'
-                                ? 'bg-sky-600 text-white'
-                                : 'text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <Sparkles className="w-3 h-3" />
-                            <span>Chat</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setComposerMode('image')}
-                            className={`px-2.5 py-1 rounded-lg font-medium transition-colors flex items-center gap-1 ${
-                              composerMode === 'image'
-                                ? 'bg-sky-600 text-white'
-                                : 'text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <ImageIcon className="w-3 h-3" />
-                            <span>Image HD</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setComposerMode('video')}
-                            className={`px-2.5 py-1 rounded-lg font-medium transition-colors flex items-center gap-1 ${
-                              composerMode === 'video'
-                                ? 'bg-sky-600 text-white'
-                                : 'text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <Film className="w-3 h-3" />
-                            <span>Video</span>
-                          </button>
-                        </div>
+                    <div className="relative flex flex-col rounded-3xl bg-[#081124]/95 border border-sky-500/25 focus-within:border-sky-400/75 shadow-[0_8px_32px_rgba(4,8,20,0.5)] transition-all p-3 sm:p-3.5">
+                      {composerMode !== 'chat' && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 pb-2 mb-1.5 border-b border-sky-500/15">
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-600 text-white font-medium">
+                              {composerMode === 'image' ? (
+                                <ImageIcon className="w-3.5 h-3.5" />
+                              ) : (
+                                <Film className="w-3.5 h-3.5" />
+                              )}
+                              <span>{composerMode === 'image' ? 'Image HD Mode' : 'Video Storyboard Mode'}</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setComposerMode('chat')}
+                              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                              title="Return to standard chat"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
 
-                        {composerMode !== 'chat' && (
                           <div className="flex items-center gap-1 text-[10px] font-mono">
                             {(['16:9', '1:1', '4:3', '9:16'] as const).map((r) => (
                               <button
@@ -2707,11 +2752,12 @@ export default function App() {
                               </button>
                             ))}
                           </div>
-                        )}
-                      </div>
+                        </div>
+                      )}
 
                       <textarea
                         ref={textareaRef}
+                        autoFocus
                         value={input}
                         onChange={(e) => {
                           setInput(e.target.value);
@@ -2720,12 +2766,12 @@ export default function App() {
                         onKeyDown={handleKeyDown}
                         placeholder={
                           composerMode === 'image'
-                            ? 'Describe a high-resolution image to render right here (or attach a photo to edit)...'
+                            ? 'Describe a high-resolution image to render right here...'
                             : composerMode === 'video'
-                            ? 'Describe a 3-beat video scene to animate right in chat...'
+                            ? 'Describe a video scene to animate right in chat...'
                             : activeCustomEt
-                            ? `Ask ${activeCustomEt.name}... (or type / for commands)`
-                            : 'Ask ChatET anything, or say "generate an image of..." (type / for commands)'
+                            ? `Message ${activeCustomEt.name}...`
+                            : 'Ask anything, or say "generate an image of..."'
                         }
                         rows={2}
                         className="w-full bg-transparent text-slate-100 text-sm sm:text-base px-2 py-1 focus:outline-none placeholder:text-slate-500 resize-none max-h-44"
@@ -2733,7 +2779,7 @@ export default function App() {
 
                       <div className="flex items-center justify-between pt-2 px-1 mt-1">
                         <div className="flex items-center gap-1.5">
-                          {/* + Tools & Suggestions Popover */}
+                          {/* + Attach, Media Modes & Suggestions Popover */}
                           <div className="relative" ref={composerMenuRef}>
                             <button
                               type="button"
@@ -2744,14 +2790,14 @@ export default function App() {
                                   ? 'bg-slate-800 text-cyan-300 border-cyan-500/50'
                                   : 'text-slate-400 hover:text-cyan-300 border-transparent hover:bg-slate-800'
                               }`}
-                              title="Tools, Attach Files & Suggestions"
+                              title="Attach files, Generate Images/Video, or pick a tool"
                             >
                               <Plus className="w-4 h-4" />
-                              <span className="hidden sm:inline font-medium">Tools</span>
+                              <span className="hidden sm:inline font-medium">Create &amp; Tools</span>
                             </button>
 
                             {composerMenuOpen && (
-                              <div className="absolute left-0 top-full mt-2 w-72 sm:w-80 rounded-2xl bg-[#0d1522] border border-slate-700/90 shadow-[0_12px_36px_rgba(0,0,0,0.6)] py-2 z-50 text-xs text-slate-200">
+                              <div className="absolute left-0 top-full mt-2 w-72 sm:w-80 max-h-[60vh] overflow-y-auto rounded-2xl bg-[#0d1522] border border-slate-700/90 shadow-[0_12px_36px_rgba(0,0,0,0.6)] py-2 z-50 text-xs text-slate-200">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2766,9 +2812,40 @@ export default function App() {
 
                                 <div className="my-1.5 border-t border-slate-800/80" />
                                 <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                  Create In Chat
+                                </div>
+                                <div className="grid grid-cols-2 gap-1.5 px-2.5 pb-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMode('image');
+                                      setComposerMenuOpen(false);
+                                      setTimeout(() => textareaRef.current?.focus(), 20);
+                                    }}
+                                    className="px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                                    <span className="font-medium">Image HD</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMode('video');
+                                      setComposerMenuOpen(false);
+                                      setTimeout(() => textareaRef.current?.focus(), 20);
+                                    }}
+                                    className="px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <Film className="w-4 h-4 text-cyan-400 shrink-0" />
+                                    <span className="font-medium">Video Clip</span>
+                                  </button>
+                                </div>
+
+                                <div className="my-1.5 border-t border-slate-800/80" />
+                                <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                                   Suggestions
                                 </div>
-                                <div className="max-h-44 overflow-y-auto">
+                                <div className="max-h-40 overflow-y-auto">
                                   {(activeCustomEt?.starterPrompts && activeCustomEt.starterPrompts.length > 0
                                     ? activeCustomEt.starterPrompts.slice(0, 3).map((p, i) => ({
                                         title: `${activeCustomEt.name.split(' ')[0]} Starter ${i + 1}`,
@@ -2798,7 +2875,7 @@ export default function App() {
 
                                 <div className="my-1.5 border-t border-slate-800/80" />
                                 <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                                  Quick Tools
+                                  Studios &amp; Inspector
                                 </div>
                                 <div className="grid grid-cols-2 gap-1 px-2">
                                   <button
@@ -2811,21 +2888,21 @@ export default function App() {
                                     className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
                                   >
                                     <Wand2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                                    <span>Visual 8K</span>
+                                    <span>Image Studio</span>
                                   </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setComposerMenuOpen(false);
-                                        setVideoReferenceImage(null);
-                                        setVideoStudioPrompt('');
-                                        setVideoStudioOpen(true);
-                                      }}
-                                      className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
-                                    >
-                                      <Film className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                                      <span>Video Studio</span>
-                                    </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMenuOpen(false);
+                                      setVideoReferenceImage(null);
+                                      setVideoStudioPrompt('');
+                                      setVideoStudioOpen(true);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <Film className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                    <span>Video Studio</span>
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -2864,8 +2941,8 @@ export default function App() {
                             }`}
                             title={
                               useWebSearch
-                                ? 'Google Search Grounding Active'
-                                : 'Enable Google Search Grounding'
+                                ? 'Live Web Grounding Active'
+                                : 'Enable Live Web Grounding'
                             }
                           >
                             <Globe
@@ -2910,7 +2987,7 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              /* Active Conversation Feed + Docked Bottom Composer */
+              /* Active Conversation Feed + Clean Docked Composer */
               <>
                 <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4">
                   <div
@@ -2958,7 +3035,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Docked Composer */}
+                {/* Docked Gemini / ChatGPT Composer */}
                 <div className="px-3 sm:px-6 pb-3 sm:pb-4 pt-2 flex-shrink-0">
                   <div
                     className={`${
@@ -3013,48 +3090,28 @@ export default function App() {
                       disabled={isStreaming}
                     />
 
-                    <div className="relative flex flex-col rounded-3xl bg-[#081124]/95 border border-sky-500/25 focus-within:border-sky-400/75 transition-all p-2 sm:p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 pb-1.5 mb-1 border-b border-sky-500/10">
-                        <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-950/90 border border-slate-800 text-[11px]">
-                          <button
-                            type="button"
-                            onClick={() => setComposerMode('chat')}
-                            className={`px-2 py-0.5 rounded-lg font-medium transition-colors flex items-center gap-1 ${
-                              composerMode === 'chat'
-                                ? 'bg-sky-600 text-white'
-                                : 'text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <Sparkles className="w-3 h-3" />
-                            <span>Chat</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setComposerMode('image')}
-                            className={`px-2 py-0.5 rounded-lg font-medium transition-colors flex items-center gap-1 ${
-                              composerMode === 'image'
-                                ? 'bg-sky-600 text-white'
-                                : 'text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <ImageIcon className="w-3 h-3" />
-                            <span>Image HD</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setComposerMode('video')}
-                            className={`px-2 py-0.5 rounded-lg font-medium transition-colors flex items-center gap-1 ${
-                              composerMode === 'video'
-                                ? 'bg-sky-600 text-white'
-                                : 'text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <Film className="w-3 h-3" />
-                            <span>Video</span>
-                          </button>
-                        </div>
+                    <div className="relative flex flex-col rounded-3xl bg-[#081124]/95 border border-sky-500/25 focus-within:border-sky-400/75 transition-all p-2.5 sm:p-3">
+                      {composerMode !== 'chat' && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 pb-1.5 mb-1 border-b border-sky-500/10">
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-600 text-white font-medium">
+                              {composerMode === 'image' ? (
+                                <ImageIcon className="w-3 h-3" />
+                              ) : (
+                                <Film className="w-3 h-3" />
+                              )}
+                              <span>{composerMode === 'image' ? 'Image HD' : 'Video Clip'}</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setComposerMode('chat')}
+                              className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                              title="Return to standard chat"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
 
-                        {composerMode !== 'chat' && (
                           <div className="flex items-center gap-1 text-[10px] font-mono">
                             {(['16:9', '1:1', '4:3', '9:16'] as const).map((r) => (
                               <button
@@ -3071,8 +3128,8 @@ export default function App() {
                               </button>
                             ))}
                           </div>
-                        )}
-                      </div>
+                        </div>
+                      )}
 
                       <textarea
                         ref={textareaRef}
@@ -3086,10 +3143,10 @@ export default function App() {
                           composerMode === 'image'
                             ? 'Describe a high-resolution image to render in chat...'
                             : composerMode === 'video'
-                            ? 'Describe a storyboard video scene to animate in chat...'
+                            ? 'Describe a video scene to animate in chat...'
                             : activeCustomEt
-                            ? `Message ${activeCustomEt.name}... (type / for commands)`
-                            : 'Ask ChatET anything, or generate images & video right here...'
+                            ? `Message ${activeCustomEt.name}...`
+                            : 'Ask anything, or say "generate an image of..."'
                         }
                         rows={1}
                         className="w-full bg-transparent text-slate-100 text-sm px-2.5 py-1 focus:outline-none placeholder:text-slate-500 resize-none max-h-44"
@@ -3107,14 +3164,14 @@ export default function App() {
                                   ? 'bg-slate-800 text-cyan-300 border-cyan-500/50'
                                   : 'text-slate-400 hover:text-cyan-300 border-transparent hover:bg-slate-800'
                               }`}
-                              title="Tools, Attach Files & Suggestions"
+                              title="Attach files, Generate Images/Video, or pick a tool"
                             >
                               <Plus className="w-4 h-4" />
-                              <span className="hidden sm:inline text-xs font-medium">Tools</span>
+                              <span className="hidden sm:inline text-xs font-medium">Create &amp; Tools</span>
                             </button>
 
                             {composerMenuOpen && (
-                              <div className="absolute left-0 bottom-full mb-2 w-72 sm:w-80 rounded-2xl bg-[#0d1522] border border-slate-700/90 shadow-[0_12px_36px_rgba(0,0,0,0.6)] py-2 z-50 text-xs text-slate-200">
+                              <div className="absolute left-0 bottom-full mb-2 w-72 sm:w-80 max-h-[60vh] overflow-y-auto rounded-2xl bg-[#0d1522] border border-slate-700/90 shadow-[0_12px_36px_rgba(0,0,0,0.6)] py-2 z-50 text-xs text-slate-200">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3129,7 +3186,38 @@ export default function App() {
 
                                 <div className="my-1.5 border-t border-slate-800/80" />
                                 <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                                  Quick Tools
+                                  Create In Chat
+                                </div>
+                                <div className="grid grid-cols-2 gap-1.5 px-2.5 pb-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMode('image');
+                                      setComposerMenuOpen(false);
+                                      setTimeout(() => textareaRef.current?.focus(), 20);
+                                    }}
+                                    className="px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                                    <span className="font-medium">Image HD</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setComposerMode('video');
+                                      setComposerMenuOpen(false);
+                                      setTimeout(() => textareaRef.current?.focus(), 20);
+                                    }}
+                                    className="px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 flex items-center gap-2 text-left"
+                                  >
+                                    <Film className="w-4 h-4 text-cyan-400 shrink-0" />
+                                    <span className="font-medium">Video Clip</span>
+                                  </button>
+                                </div>
+
+                                <div className="my-1.5 border-t border-slate-800/80" />
+                                <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                  Studios &amp; Inspector
                                 </div>
                                 <div className="grid grid-cols-2 gap-1 px-2">
                                   <button
@@ -3142,7 +3230,7 @@ export default function App() {
                                     className="px-2.5 py-1.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 text-left"
                                   >
                                     <Wand2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                                    <span>Visual 8K</span>
+                                    <span>Image Studio</span>
                                   </button>
                                   <button
                                     type="button"
@@ -3195,8 +3283,8 @@ export default function App() {
                             }`}
                             title={
                               useWebSearch
-                                ? 'Google Search Grounding Active'
-                                : 'Enable Google Search Grounding'
+                                ? 'Live Web Grounding Active'
+                                : 'Enable Live Web Grounding'
                             }
                           >
                             <Globe

@@ -142,12 +142,14 @@ export const SidebarThreads: React.FC<SidebarThreadsProps> = ({
               }}
               className="flex items-center gap-2.5 cursor-pointer"
             >
-              <img
-                src="/assets/aistudio/Gemini_Generated_Image_w89zfpw89zfpw89z_ca745922.jpeg"
-                alt="ChatET — The AI Assistant"
-                referrerPolicy="no-referrer"
-                className="w-9 h-12 rounded-lg object-contain bg-[#040814] border border-sky-400/40 shadow-sm shrink-0"
-              />
+              <div className="w-9 h-12 rounded-lg overflow-hidden border border-sky-400/40 shadow-sm shrink-0">
+                <img
+                  src="/assets/aistudio/Gemini_Generated_Image_w89zfpw89zfpw89z_ca745922.jpeg"
+                  alt="ChatET — The AI Assistant"
+                  referrerPolicy="no-referrer"
+                  className="block w-full h-full object-cover object-center"
+                />
+              </div>
               <div className="leading-tight">
                 <div className="font-heading font-extrabold text-base tracking-tight text-slate-100">
                   Chat<span className="text-sky-400">ET</span>

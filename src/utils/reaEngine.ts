@@ -447,11 +447,20 @@ export function isReaNetworkObserverActive(): boolean {
 }
 
 export function installReaNetworkObserver(): void {
-  if (typeof window === 'undefined' || isObserverInstalled) return;
-  originalFetch = window.fetch.bind(window);
-  isObserverInstalled = true;
+  if (typeof window === 'undefined' || typeof window.fetch !== 'function' || isObserverInstalled) return;
 
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const ownDescriptor = Object.getOwnPropertyDescriptor(window, 'fetch');
+  if (ownDescriptor && ownDescriptor.configurable === false && !ownDescriptor.writable) {
+    return;
+  }
+
+  const boundOriginalFetch = window.fetch.bind(window);
+  originalFetch = boundOriginalFetch;
+
+  const interceptedFetch: typeof window.fetch = async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ): Promise<Response> => {
     const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
     // Only capture app API calls & external model/media fetches, avoid noisy Vite HMR internal assets
@@ -548,6 +557,18 @@ export function installReaNetworkObserver(): void {
       throw err;
     }
   };
+
+  try {
+    Object.defineProperty(window, 'fetch', {
+      value: interceptedFetch,
+      writable: true,
+      configurable: true,
+    });
+    isObserverInstalled = true;
+  } catch {
+    originalFetch = null;
+    isObserverInstalled = false;
+  }
 }
 
 export function buildNetworkCaptureEvidence(): ReaEvidenceRecord<{

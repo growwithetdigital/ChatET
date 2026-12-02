@@ -13,20 +13,47 @@ export interface GroundingSource {
   uri: string;
 }
 
-export type ArenaModelId =
-  | 'auto'
-  | 'flash-lite'
-  | 'hydrogen-balanced'
-  | 'hydrogen-deep'
-  | 'hydrogen-verified';
+export type ArenaModelProvider =
+  | 'gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'deepseek'
+  | 'openllm';
+
+export type ArenaModelId = string;
+
+export interface OpenLLMRecipeSpec {
+  bentoTag: string;
+  project: string;
+  serviceConfig: {
+    name: string;
+    timeout: number;
+    gpu: number;
+    gpuType: string;
+  };
+  engineConfig: {
+    model: string;
+    maxModelLen: number;
+    dtype: string;
+    trustRemoteCode?: boolean;
+  };
+  chatTemplate: string;
+  repoAlias?: string;
+  repoUrl?: string;
+}
 
 export interface ArenaModelOption {
   id: ArenaModelId;
+  provider: ArenaModelProvider;
+  providerLabel: string;
   label: string;
   shortLabel: string;
   engineName: string;
   speedTag: string;
+  category: 'frontier' | 'reasoning' | 'openllm';
   description: string;
+  openllmRecipe?: OpenLLMRecipeSpec;
+  isCustom?: boolean;
 }
 
 export interface ClaimAuditResult {

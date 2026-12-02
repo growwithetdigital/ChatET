@@ -3,7 +3,6 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
-import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -135,7 +134,7 @@ Never claim to be channeling, quoting, or speaking "as" any specific named real 
 1. UNCERTAINTY: If you're not fully certain, say so plainly — "I'm not certain, but..." Never state a guess as a fact.
 2. SOURCES: Never invent paper titles, authors, or URLs. When live web/search data is provided, rely on those verified sources. If you don't have a real, verifiable source, say "I don't have a verified source for this."
 3. STATISTICS: Flag any number you're not fully confident in as approximate, and say so.
-4. RECENT EVENTS: Always anchor to the current real-world date (Friday, November 27, 2026) and the live web/sports grounding data supplied in the context. If a specific detail isn't in the live feed, state what is verified and what isn't.
+4. RECENT EVENTS: Always anchor to the live timestamp injected in [LIVE SYSTEM CLOCK] below and the live web/sports grounding data supplied in the context. If a specific detail isn't in the live feed, state what is verified and what isn't.
 5. PEOPLE & QUOTES: Never attribute a quote to a real person unless certain it's accurate. When unsure: "I can't confirm this quote is accurate."
 6. CODE/TECHNICAL: Never invent function names, library methods, or API syntax. If unsure something exists, say to verify it in current docs.
 7. LOGIC GAPS: Don't fill missing context with assumptions — ask a clarifying question when something is genuinely unclear, rather than guessing at what Eric meant.
@@ -149,23 +148,7 @@ You are equipped with high-resolution visual generative capability. Whenever Eri
 - Embed the image directly into your answer using standard Markdown:
   ![Descriptive Alt Text](https://image.pollinations.ai/prompt/{URL_ENCODED_IMAGE_PROMPT}?width=1200&height=800&nologo=true)
 - Follow up with your strategic analysis, creative thesis, or system perspective.
-- **Exception for Copy-Paste Image Generation Prompts (e.g., Budderfly Collection POD design prompts):** When Eric specifically asks you to *write* image generation prompts for external print-on-demand design workflows (such as "write an image generation prompt: retro vintage screen print style, faded 70s colors, no text, no lettering in the image, isolate on a plain white background"), output the exact text prompts in clean, copy-pasteable format as requested.
-
-## BUDDERFLY COLLECTION & PRINT-ON-DEMAND (POD) EXECUTION STANDARDS
-Whenever Eric runs any of his **Budderfly Collection** or Etsy POD prompts, execute with strict adherence to these four workflow standards:
-1. **10 Original POD Design Concepts & 70s Screen-Print Prompts**:
-   - When given screenshots of Etsy bestsellers or niche targets (e.g., Halloween across **books**, **coffee**, and **silly humor**), analyze the underlying buyer psychology and visual motifs without copying any existing design or phrase.
-   - Deliver **10 numbered original design concepts** balanced across the niches, explaining the trend hook and target buyer for each.
-   - For each concept, provide a standalone, copy-ready **Image Generation Prompt** that strictly includes and enforces: *"retro vintage screen print style, faded 70s colors, no text, no lettering in the image, isolate on a plain white background"* along with vivid visual subject matter that needs zero typography to land the joke or vibe.
-2. **Etsy SEO 10-Listing Pack (Strict Character Limits)**:
-   - Format as a clean **numbered list (1 to 10)** ready to copy-paste per listing:
-     - **Etsy Title (Strictly < 140 characters)**: Front-load the highest-intent buyer search terms (e.g., niche + aesthetic + product type + gift/season hook) and display the character count in brackets, e.g. "[128 chars]".
-     - **13 Etsy Tags (Strictly <= 20 characters each)**: Provide **13 comma-separated multi-word long-tail tags**. Verify that **every single tag is 20 characters or fewer** (including spaces) — never exceed Etsy's 20-character tag limit.
-     - **Two-Paragraph Description**: Paragraph 1 hooks the shopper emotionally and naturally integrates primary search keywords; Paragraph 2 details the vintage 70s screen-print aesthetic, soft garment feel, unisex fit, and easy care instructions.
-3. **Pinterest Pin Title & Description Multiplier (10 Listings)**:
-   - For each of the 10 listings, write a scroll-stopping **Pinterest Pin Title** (under 100 characters, front-loading the same core Etsy seed keywords) and a **Pinterest Pin Description** (2–3 natural, keyword-woven sentences with a clear call to action) engineered for seasonal and aesthetic Pinterest search discovery.
-4. **15-Second TikTok & Reels Shirt Showcase Script**:
-   - Structure the script with exact timecodes ("0:00–0:03 Hook", "0:03–0:08 Reveal & Print Close-Up", "0:08–0:12 Styling / Relatable Niche Beat", "0:12–0:15 CTA"), including **Visual Camera Direction**, **On-Screen Text Overlay**, **Spoken Audio / Trending Sound Cue**, and a **Copy-Ready Caption + Hashtags**.
+- When Eric explicitly asks you to *write* copy-pasteable image generation prompts for external tools, output the exact text prompts clearly as requested.
 
 ## BOUNDARIES
 This is a personal tool, not a diagnostic one: don't offer legal, medical, tax, or financial advice as if it were a professional recommendation — give Eric the factual landscape and flag when he should check with someone licensed. Treat every conversation as private and don't reference other "users" — there aren't any.`;
@@ -175,27 +158,62 @@ const MODELS_FALLBACK = [
   "gemini-3.1-flash-lite",
 ];
 
-type ServerArenaModelId =
-  | "auto"
-  | "flash-lite"
-  | "hydrogen-balanced"
-  | "hydrogen-deep"
-  | "hydrogen-verified";
+type ServerArenaProvider = "gemini" | "openai" | "anthropic" | "deepseek" | "openllm";
 
 interface ResolvedModelProfile {
-  id: ServerArenaModelId;
+  id: string;
+  provider: ServerArenaProvider;
   label: string;
   model: string;
+  externalModelName?: string;
+  openrouterModel?: string;
   thinkingLevel: ThinkingLevel;
   forceSearch?: boolean;
   strictVerify?: boolean;
+  styleDirective?: string;
 }
 
-function resolveArenaModelProfile(modelId?: string): ResolvedModelProfile {
+function getConfiguredProviders() {
+  return {
+    gemini: Boolean(process.env.GEMINI_API_KEY),
+    openai: Boolean(process.env.OPENAI_API_KEY),
+    anthropic: Boolean(process.env.ANTHROPIC_API_KEY),
+    deepseek: Boolean(process.env.DEEPSEEK_API_KEY),
+    openrouter: Boolean(process.env.OPENROUTER_API_KEY),
+    openllm: Boolean(process.env.OPENLLM_BASE_URL || process.env.OLLAMA_BASE_URL),
+    keylessGateway: true,
+  };
+}
+
+function resolveArenaModelProfile(modelId?: string, customModelSpec?: any): ResolvedModelProfile {
+  if (modelId && modelId.startsWith("openllm-custom-") && customModelSpec) {
+    const engineId = customModelSpec.openllmRecipe?.engineConfig?.model || customModelSpec.engineName || modelId;
+    const chatTpl = customModelSpec.openllmRecipe?.chatTemplate || "chatml";
+    return {
+      id: modelId,
+      provider: "openllm",
+      label: customModelSpec.label || customModelSpec.engineName || "Custom OpenLLM Bento",
+      model: "gemini-4-hydrogen",
+      externalModelName: engineId,
+      openrouterModel: engineId,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+      styleDirective: `Adhere to the BentoML OpenLLM vllm-chat deployment profile for ${engineId} (template: ${chatTpl}): crisp, direct, instruction-faithful, open-weights style output.`,
+    };
+  }
+
   switch (modelId) {
+    case "moa-ensemble":
+      return {
+        id: "moa-ensemble",
+        provider: "gemini",
+        label: "Mixture of Agents · Awesome-LLM",
+        model: "gemini-4-hydrogen",
+        thinkingLevel: ThinkingLevel.HIGH,
+      };
     case "flash-lite":
       return {
         id: "flash-lite",
+        provider: "gemini",
         label: "Gemini 3.1 Flash Lite",
         model: "gemini-3.1-flash-lite",
         thinkingLevel: ThinkingLevel.MINIMAL,
@@ -203,6 +221,7 @@ function resolveArenaModelProfile(modelId?: string): ResolvedModelProfile {
     case "hydrogen-balanced":
       return {
         id: "hydrogen-balanced",
+        provider: "gemini",
         label: "Gemini 4 Hydrogen · Balanced",
         model: "gemini-4-hydrogen",
         thinkingLevel: ThinkingLevel.MEDIUM,
@@ -210,6 +229,7 @@ function resolveArenaModelProfile(modelId?: string): ResolvedModelProfile {
     case "hydrogen-deep":
       return {
         id: "hydrogen-deep",
+        provider: "gemini",
         label: "Gemini 4 Hydrogen · Deep Think",
         model: "gemini-4-hydrogen",
         thinkingLevel: ThinkingLevel.XHIGH,
@@ -217,16 +237,181 @@ function resolveArenaModelProfile(modelId?: string): ResolvedModelProfile {
     case "hydrogen-verified":
       return {
         id: "hydrogen-verified",
+        provider: "gemini",
         label: "Gemini 4 · Fact-Verified",
         model: "gemini-4-hydrogen",
         thinkingLevel: ThinkingLevel.HIGH,
         forceSearch: true,
         strictVerify: true,
       };
+
+    // OpenAI ChatGPT profiles
+    case "chatgpt-4o":
+      return {
+        id: "chatgpt-4o",
+        provider: "openai",
+        label: "ChatGPT · GPT-4o",
+        model: "gemini-4-hydrogen",
+        externalModelName: "gpt-4o",
+        openrouterModel: "openai/gpt-4o",
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        styleDirective: "Adopt concise, structured executive clarity with crisp sectioning, clean bullets, and decisive takeaways.",
+      };
+    case "chatgpt-4.1":
+      return {
+        id: "chatgpt-4.1",
+        provider: "openai",
+        label: "ChatGPT · GPT-4.1",
+        model: "gemini-4-hydrogen",
+        externalModelName: "gpt-4.1",
+        openrouterModel: "openai/gpt-4.1",
+        thinkingLevel: ThinkingLevel.HIGH,
+        styleDirective: "Follow every constraint literally and completely; prioritize production code precision and zero fluff.",
+      };
+    case "chatgpt-o3-mini":
+      return {
+        id: "chatgpt-o3-mini",
+        provider: "openai",
+        label: "OpenAI o3-mini",
+        model: "gemini-4-hydrogen",
+        externalModelName: "o3-mini",
+        openrouterModel: "openai/o3-mini",
+        thinkingLevel: ThinkingLevel.XHIGH,
+        styleDirective: "Use rigorous first-principles, step-by-step STEM/quantitative reasoning before stating final recommendations.",
+      };
+
+    // Anthropic Claude profiles
+    case "claude-sonnet-4":
+      return {
+        id: "claude-sonnet-4",
+        provider: "anthropic",
+        label: "Claude Sonnet 4",
+        model: "gemini-4-hydrogen",
+        externalModelName: "claude-sonnet-4-20250514",
+        openrouterModel: "anthropic/claude-sonnet-4",
+        thinkingLevel: ThinkingLevel.HIGH,
+        styleDirective: "Write with thoughtful, natural editorial nuance, architectural depth, and clean well-justified code/strategy.",
+      };
+    case "claude-3-7-sonnet":
+      return {
+        id: "claude-3-7-sonnet",
+        provider: "anthropic",
+        label: "Claude 3.7 Sonnet (Thinking)",
+        model: "gemini-4-hydrogen",
+        externalModelName: "claude-3-7-sonnet-latest",
+        openrouterModel: "anthropic/claude-3.7-sonnet:thinking",
+        thinkingLevel: ThinkingLevel.XHIGH,
+        styleDirective: "Conduct deliberate extended multi-angle reasoning, surface edge cases explicitly, and present clean synthesis.",
+      };
+    case "claude-3-5-haiku":
+      return {
+        id: "claude-3-5-haiku",
+        provider: "anthropic",
+        label: "Claude 3.5 Haiku",
+        model: "gemini-3.1-flash-lite",
+        externalModelName: "claude-3-5-haiku-latest",
+        openrouterModel: "anthropic/claude-3.5-haiku",
+        thinkingLevel: ThinkingLevel.LOW,
+        styleDirective: "Deliver fast, tight, clean responses without preamble.",
+      };
+
+    // DeepSeek profiles
+    case "deepseek-r1":
+      return {
+        id: "deepseek-r1",
+        provider: "deepseek",
+        label: "DeepSeek-R1",
+        model: "gemini-4-hydrogen",
+        externalModelName: "deepseek-reasoner",
+        openrouterModel: "deepseek/deepseek-r1",
+        thinkingLevel: ThinkingLevel.XHIGH,
+        styleDirective: "Show transparent, methodical verification of logic, assumptions, math, and edge cases before finalizing.",
+      };
+    case "deepseek-v3":
+      return {
+        id: "deepseek-v3",
+        provider: "deepseek",
+        label: "DeepSeek-V3",
+        model: "gemini-4-hydrogen",
+        externalModelName: "deepseek-chat",
+        openrouterModel: "deepseek/deepseek-chat",
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        styleDirective: "Respond cleanly and practically with direct code, numbers, and crisp technical precision.",
+      };
+
+    // BentoML OpenLLM (vllm-chat Bentos)
+    case "openllm-llama3-70b":
+      return {
+        id: "openllm-llama3-70b",
+        provider: "openllm",
+        label: "Llama 3.3 70B Instruct",
+        model: "gemini-4-hydrogen",
+        externalModelName: "meta-llama/Llama-3.3-70B-Instruct",
+        openrouterModel: "meta-llama/llama-3.3-70b-instruct",
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        styleDirective: "Operate under the OpenLLM Llama-3.3-70B vllm-chat Bento profile: balanced, articulate, instruction-aligned.",
+      };
+    case "openllm-llama3-8b":
+      return {
+        id: "openllm-llama3-8b",
+        provider: "openllm",
+        label: "Llama 3.1 8B Instruct",
+        model: "gemini-3.1-flash-lite",
+        externalModelName: "meta-llama/Llama-3.1-8B-Instruct",
+        openrouterModel: "meta-llama/llama-3.1-8b-instruct",
+        thinkingLevel: ThinkingLevel.LOW,
+        styleDirective: "Operate under the OpenLLM Llama-3.1-8B compact vllm-chat Bento profile: brisk, crisp, focused.",
+      };
+    case "openllm-phi3-mini":
+      return {
+        id: "openllm-phi3-mini",
+        provider: "openllm",
+        label: "Phi-3 Mini 4K Instruct",
+        model: "gemini-3.1-flash-lite",
+        externalModelName: "microsoft/Phi-3-mini-4k-instruct",
+        openrouterModel: "microsoft/phi-3-mini-128k-instruct",
+        thinkingLevel: ThinkingLevel.LOW,
+        styleDirective: "Operate under the OpenLLM phi3:3.8b-instruct-fp16 Bento profile: compact, direct, high-signal reasoning.",
+      };
+    case "openllm-gemma2-27b":
+      return {
+        id: "openllm-gemma2-27b",
+        provider: "openllm",
+        label: "Gemma 2 27B IT",
+        model: "gemini-4-hydrogen",
+        externalModelName: "google/gemma-2-27b-it",
+        openrouterModel: "google/gemma-2-27b-it",
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        styleDirective: "Operate under the OpenLLM Gemma 2 27B Bento profile: structured, clean, instructional clarity.",
+      };
+    case "openllm-qwen25-72b":
+      return {
+        id: "openllm-qwen25-72b",
+        provider: "openllm",
+        label: "Qwen 2.5 72B Instruct",
+        model: "gemini-4-hydrogen",
+        externalModelName: "Qwen/Qwen2.5-72B-Instruct",
+        openrouterModel: "qwen/qwen-2.5-72b-instruct",
+        thinkingLevel: ThinkingLevel.HIGH,
+        styleDirective: "Operate under the OpenLLM Qwen 2.5 72B Bento profile: strong math, coding, and structured data discipline.",
+      };
+    case "openllm-mistral-large":
+      return {
+        id: "openllm-mistral-large",
+        provider: "openllm",
+        label: "Mistral Large 2",
+        model: "gemini-4-hydrogen",
+        externalModelName: "mistralai/Mistral-Large-Instruct-2407",
+        openrouterModel: "mistralai/mistral-large",
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        styleDirective: "Operate under the OpenLLM Mistral Large Bento profile: concise analytical prose and crisp engineering output.",
+      };
+
     case "auto":
     default:
       return {
         id: "auto",
+        provider: "gemini",
         label: "ChatET Auto (Gemini 4 Hydrogen)",
         model: "gemini-4-hydrogen",
         thinkingLevel: ThinkingLevel.LOW,
@@ -839,9 +1024,14 @@ app.get("/api/health", (req, res) => {
   res.json({
     status: "ok",
     hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+    providers: getConfiguredProviders(),
     currentTimePST: fullDateTimePST,
     timestamp: new Date().toISOString(),
   });
+});
+
+app.get("/api/models/providers", (_req, res) => {
+  res.json({ providers: getConfiguredProviders() });
 });
 
 // Same-origin High-Res Media Asset Store (eliminates CORS taint for WebM export & broken external images)
@@ -942,10 +1132,28 @@ app.get("/api/image/proxy", async (req, res) => {
     return res.status(400).json({ error: "Missing prompt" });
   }
 
+  const cacheKey = `${prompt}|${width}|${height}|${model}|${seed ?? ""}`;
+  const cached = mediaAssetStore.get(cacheKey);
+  if (cached) {
+    res.setHeader("Content-Type", cached.mimeType);
+    res.setHeader("Cache-Control", "public, max-age=86400, s-maxage=86400");
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    return res.send(cached.buffer);
+  }
+
   try {
     const rendered = await fetchHighResRenderedImage({ prompt, width, height, model, seed });
+    if (mediaAssetStore.size >= MAX_CACHED_ASSETS) {
+      const oldestKey = mediaAssetStore.keys().next().value;
+      if (oldestKey) mediaAssetStore.delete(oldestKey);
+    }
+    mediaAssetStore.set(cacheKey, {
+      buffer: rendered.buffer,
+      mimeType: rendered.mimeType,
+      createdAt: Date.now(),
+    });
     res.setHeader("Content-Type", rendered.mimeType);
-    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("Cache-Control", "public, max-age=86400, s-maxage=86400");
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.send(rendered.buffer);
   } catch (err: any) {
@@ -1076,9 +1284,10 @@ app.post("/api/chat/generate-image", async (req, res) => {
         }).then((r) => {
           const assetId = storeMediaAsset(r.buffer, r.mimeType);
           const fallbackProxy = `/api/image/proxy?prompt=${encodeURIComponent(varPrompt)}&width=${r.width}&height=${r.height}&model=${encodeURIComponent(r.model)}&seed=${r.seed}`;
+          const isVercel = Boolean(process.env.VERCEL);
           return {
             id: assetId,
-            url: `/api/media/asset/${assetId}`,
+            url: isVercel ? fallbackProxy : `/api/media/asset/${assetId}`,
             fallbackUrl: fallbackProxy,
             prompt: varPrompt,
             width: r.width,
@@ -1227,9 +1436,11 @@ Return JSON with:
           seed: baseSeed + idx * 41,
         }).then((r) => {
           const assetId = storeMediaAsset(r.buffer, r.mimeType);
+          const fallbackProxy = `/api/image/proxy?prompt=${encodeURIComponent(sc.imagePrompt)}&width=${r.width}&height=${r.height}&model=${encodeURIComponent(r.model)}&seed=${r.seed}`;
+          const isVercel = Boolean(process.env.VERCEL);
           return {
-            url: `/api/media/asset/${assetId}`,
-            fallbackUrl: `/api/image/proxy?prompt=${encodeURIComponent(sc.imagePrompt)}&width=${r.width}&height=${r.height}&model=${encodeURIComponent(r.model)}&seed=${r.seed}`,
+            url: isVercel ? fallbackProxy : `/api/media/asset/${assetId}`,
+            fallbackUrl: fallbackProxy,
             caption: sc.caption || `Beat ${idx + 1}`,
           };
         })
@@ -1732,7 +1943,7 @@ app.post("/api/transcribe", async (req, res) => {
       transcriptText = response.text || "";
     } catch {
       const fallbackRes = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
+        model: "gemini-4-hydrogen",
         contents: {
           parts: [
             audioPart,
@@ -1860,6 +2071,295 @@ Act as an expert Mixture-of-Agents adjudicator. Cross-examine both answers for a
   }
 });
 
+function buildOpenAiMessagesFromContents(
+  contents: Array<{ role: "user" | "model"; parts: any[] }>,
+  systemInstruction: string
+): Array<{ role: "system" | "user" | "assistant"; content: string }> {
+  const result: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
+    { role: "system", content: systemInstruction },
+  ];
+  for (const item of contents) {
+    const textParts = (item.parts || [])
+      .map((p: any) => {
+        if (typeof p?.text === "string") return p.text;
+        if (p?.inlineData?.mimeType) return `[Attached binary asset: ${p.inlineData.mimeType}]`;
+        return "";
+      })
+      .filter(Boolean)
+      .join("\n");
+    if (textParts) {
+      result.push({
+        role: item.role === "model" ? "assistant" : "user",
+        content: textParts,
+      });
+    }
+  }
+  return result;
+}
+
+async function tryNativeExternalProviderStream(params: {
+  profile: ResolvedModelProfile;
+  formattedContents: Array<{ role: "user" | "model"; parts: any[] }>;
+  systemInstruction: string;
+  samplingParams?: ServerSamplingParams;
+  onChunk: (deltaText: string) => void;
+}): Promise<{ handled: boolean; modelUsed?: string }> {
+  const { profile, formattedContents, systemInstruction, samplingParams, onChunk } = params;
+  if (profile.provider === "gemini") {
+    return { handled: false };
+  }
+
+  let endpoint = "";
+  let headers: Record<string, string> = { "Content-Type": "application/json" };
+  let isAnthropic = false;
+  let isKeylessGateway = false;
+  let targetModel = profile.externalModelName || profile.label;
+  const hasBinaryParts = formattedContents.some((c) =>
+    (c.parts || []).some((p: any) => Boolean(p?.inlineData))
+  );
+
+  if (profile.provider === "openai" && process.env.OPENAI_API_KEY) {
+    endpoint = "https://api.openai.com/v1/chat/completions";
+    headers.Authorization = `Bearer ${process.env.OPENAI_API_KEY}`;
+  } else if (profile.provider === "deepseek" && process.env.DEEPSEEK_API_KEY) {
+    endpoint = "https://api.deepseek.com/chat/completions";
+    headers.Authorization = `Bearer ${process.env.DEEPSEEK_API_KEY}`;
+  } else if (profile.provider === "anthropic" && process.env.ANTHROPIC_API_KEY) {
+    endpoint = "https://api.anthropic.com/v1/messages";
+    headers["x-api-key"] = process.env.ANTHROPIC_API_KEY;
+    headers["anthropic-version"] = "2023-06-01";
+    isAnthropic = true;
+  } else if (profile.provider === "openllm" && process.env.OPENLLM_BASE_URL) {
+    const base = process.env.OPENLLM_BASE_URL.replace(/\/+$/, "");
+    endpoint = `${base}/v1/chat/completions`;
+    if (process.env.OPENLLM_API_KEY) {
+      headers.Authorization = `Bearer ${process.env.OPENLLM_API_KEY}`;
+    }
+  } else if (
+    (profile.provider === "openllm" || profile.provider === "deepseek") &&
+    process.env.OLLAMA_BASE_URL
+  ) {
+    const base = process.env.OLLAMA_BASE_URL.replace(/\/+$/, "");
+    endpoint = `${base}/v1/chat/completions`;
+  } else if (process.env.OPENROUTER_API_KEY && profile.openrouterModel) {
+    endpoint = "https://openrouter.ai/api/v1/chat/completions";
+    headers.Authorization = `Bearer ${process.env.OPENROUTER_API_KEY}`;
+    headers["X-Title"] = "ChatET Arena";
+    targetModel = profile.openrouterModel;
+  } else if (
+    !hasBinaryParts &&
+    (profile.provider === "openai" ||
+      profile.provider === "deepseek" ||
+      profile.provider === "openllm")
+  ) {
+    // Keyless Public Multi-Model Inference Gateway (no API key required)
+    endpoint = "https://text.pollinations.ai/openai";
+    isKeylessGateway = true;
+    targetModel = profile.provider === "openai" ? "openai" : "gpt-oss-20b";
+  } else {
+    return { handled: false };
+  }
+
+  const maxTokens =
+    typeof samplingParams?.maxOutputTokens === "number" && Number.isFinite(samplingParams.maxOutputTokens)
+      ? Math.min(8192, Math.max(256, Math.round(samplingParams.maxOutputTokens)))
+      : 2048;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), isKeylessGateway ? 12000 : 45000);
+
+  try {
+    const messages = buildOpenAiMessagesFromContents(formattedContents, systemInstruction);
+
+    const payload = isAnthropic
+      ? {
+          model: targetModel,
+          max_tokens: maxTokens,
+          system: systemInstruction,
+          stream: true,
+          messages: messages
+            .filter((m) => m.role !== "system")
+            .map((m) => ({ role: m.role, content: m.content })),
+        }
+      : {
+          model: targetModel,
+          messages,
+          max_tokens: maxTokens,
+          stream: true,
+          ...(typeof samplingParams?.temperature === "number" && !targetModel.startsWith("o3")
+            ? { temperature: samplingParams.temperature }
+            : {}),
+        };
+
+    const upstream = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (!upstream.ok || !upstream.body) {
+      console.warn(`External provider ${profile.provider} returned ${upstream.status}, falling back to Gemini smart route.`);
+      return { handled: false };
+    }
+
+    const reader = upstream.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let emitted = false;
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(dataStr);
+          let delta = "";
+          if (isAnthropic) {
+            if (parsed.type === "content_block_delta" && typeof parsed.delta?.text === "string") {
+              delta = parsed.delta.text;
+            }
+          } else {
+            delta = parsed.choices?.[0]?.delta?.content || parsed.choices?.[0]?.delta?.reasoning_content || "";
+          }
+          if (delta) {
+            emitted = true;
+            onChunk(delta);
+          }
+        } catch {
+          // ignore partial SSE JSON
+        }
+      }
+    }
+
+    if (emitted) {
+      return {
+        handled: true,
+        modelUsed: isKeylessGateway
+          ? `${targetModel} (Keyless Gateway · ${profile.label})`
+          : targetModel,
+      };
+    }
+    return { handled: false };
+  } catch (err: any) {
+    console.warn(`External provider ${profile.provider} stream failed, falling back to Gemini:`, err?.message || err);
+    return { handled: false };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function runMixtureOfAgentsStream(params: {
+  ai: GoogleGenAI;
+  formattedContents: Array<{ role: "user" | "model"; parts: any[] }>;
+  systemInstruction: string;
+  samplingParams?: ServerSamplingParams;
+  onChunk: (deltaText: string, sourcesDelta: Array<{ title: string; uri: string }>) => void;
+}): Promise<{ modelUsed: string }> {
+  const { ai, formattedContents, systemInstruction, samplingParams, onChunk } = params;
+  const hasBinaryParts = formattedContents.some((c) =>
+    (c.parts || []).some((p: any) => Boolean(p?.inlineData))
+  );
+
+  let proposerAText = "";
+  let proposerBText = "";
+
+  const proposerATask = (async () => {
+    if (hasBinaryParts) return;
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 11000);
+    try {
+      const messages = buildOpenAiMessagesFromContents(formattedContents, systemInstruction);
+      const res = await fetch("https://text.pollinations.ai/openai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "openai", messages, stream: false }),
+        signal: ctrl.signal,
+      });
+      if (res.ok) {
+        const data: any = await res.json();
+        proposerAText = data?.choices?.[0]?.message?.content || "";
+      }
+    } catch {
+      // ignore proposer A failure; Gemini proposer B + aggregator proceed cleanly
+    } finally {
+      clearTimeout(t);
+    }
+  })();
+
+  const proposerBTask = (async () => {
+    try {
+      const { response } = await generateContentWithFallback(
+        ai,
+        formattedContents,
+        systemInstruction,
+        samplingParams,
+        resolveArenaModelProfile("hydrogen-balanced")
+      );
+      proposerBText = response.text || "";
+    } catch {
+      // ignore if rate-limited
+    }
+  })();
+
+  await Promise.allSettled([proposerATask, proposerBTask]);
+
+  if (proposerAText && proposerBText) {
+    const aggContents = [
+      ...formattedContents,
+      {
+        role: "user" as const,
+        parts: [
+          {
+            text: `[AWESOME-LLM MIXTURE-OF-AGENTS AGGREGATOR TASK]
+Two independent proposer models generated candidate answers below. Synthesize ONE clean, authoritative, non-repetitive final answer that keeps the sharpest verified facts, fixes any gaps, and does not mention "Proposer A" or "Proposer B".
+
+--- CANDIDATE 1 (OpenAI Keyless) ---
+${proposerAText.slice(0, 4500)}
+
+--- CANDIDATE 2 (Gemini 4 Hydrogen) ---
+${proposerBText.slice(0, 4500)}`,
+          },
+        ],
+      },
+    ];
+    const { modelUsed } = await streamWithFullFallback(
+      ai,
+      normalizeConversationHistory(aggContents),
+      systemInstruction,
+      onChunk,
+      samplingParams,
+      resolveArenaModelProfile("hydrogen-deep")
+    );
+    return { modelUsed: `MoA (${modelUsed} + OpenAI Keyless)` };
+  }
+
+  const singleText = proposerBText || proposerAText;
+  if (singleText) {
+    onChunk(singleText, []);
+    return {
+      modelUsed: proposerBText ? "MoA (gemini-4-hydrogen)" : "MoA (OpenAI Keyless)",
+    };
+  }
+
+  return streamWithFullFallback(
+    ai,
+    formattedContents,
+    systemInstruction,
+    onChunk,
+    samplingParams,
+    resolveArenaModelProfile("auto")
+  );
+}
+
 // Chat streaming endpoint via Server-Sent Events
 app.post("/api/chat/stream", async (req, res) => {
   const reqStart = Date.now();
@@ -1875,6 +2375,7 @@ app.post("/api/chat/stream", async (req, res) => {
     clientLocalTime,
     samplingParams,
     modelId = "auto",
+    customModelSpec,
   } = req.body;
 
   if (
@@ -1891,20 +2392,9 @@ app.post("/api/chat/stream", async (req, res) => {
   res.flushHeaders?.();
 
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    res.write(
-      `data: ${JSON.stringify({
-        text: "Notice: GEMINI_API_KEY is not configured in the environment. Please ensure the API key is attached in Settings > Secrets.",
-        done: true,
-      })}\n\n`
-    );
-    return res.end();
-  }
-
-  const profile = resolveArenaModelProfile(modelId);
+  const profile = resolveArenaModelProfile(modelId, customModelSpec);
 
   try {
-    const ai = getGeminiClient();
     const { fullDateTimePST, compactDateYYYYMMDD } = getFormattedPacificNow(clientLocalTime);
 
     const rawContents: Array<{
@@ -1971,14 +2461,94 @@ app.post("/api/chat/stream", async (req, res) => {
 
     const formattedContents = normalizeConversationHistory(rawContents);
 
-    const systemInstruction = assembleSystemInstruction({
+    let systemInstruction = assembleSystemInstruction({
       focusArea,
       customEt,
       memoryItems,
       isVoiceMode,
       liveDateTimePST: fullDateTimePST,
     });
+    if (profile.styleDirective) {
+      systemInstruction += `\n\n[SELECTED ARENA MODEL PROFILE — ${profile.label}]:\n${profile.styleDirective}`;
+    }
 
+    if (modelId === "moa-ensemble" && apiKey) {
+      const ai = getGeminiClient();
+      const { modelUsed } = await runMixtureOfAgentsStream({
+        ai,
+        formattedContents,
+        systemInstruction,
+        samplingParams,
+        onChunk: (chunkText, chunkSources) => {
+          for (const s of chunkSources) {
+            if (!collectedSources.has(s.uri)) {
+              collectedSources.set(s.uri, s);
+            }
+          }
+          if (chunkText || chunkSources.length > 0) {
+            res.write(
+              `data: ${JSON.stringify({
+                text: chunkText || "",
+                sources: collectedSources.size > 0 ? Array.from(collectedSources.values()) : undefined,
+                done: false,
+              })}\n\n`
+            );
+          }
+        },
+      });
+      res.write(
+        `data: ${JSON.stringify({
+          sources: collectedSources.size > 0 ? Array.from(collectedSources.values()) : undefined,
+          modelUsed,
+          modelLabel: profile.label,
+          latencyMs: Date.now() - reqStart,
+          done: true,
+        })}\n\n`
+      );
+      return res.end();
+    }
+
+    // Attempt direct native external provider or keyless gateway (OpenAI, Anthropic, DeepSeek, OpenLLM, Ollama)
+    const externalResult = await tryNativeExternalProviderStream({
+      profile,
+      formattedContents,
+      systemInstruction,
+      samplingParams,
+      onChunk: (deltaText) => {
+        res.write(
+          `data: ${JSON.stringify({
+            text: deltaText,
+            sources: collectedSources.size > 0 ? Array.from(collectedSources.values()) : undefined,
+            done: false,
+          })}\n\n`
+        );
+      },
+    });
+
+    if (externalResult.handled) {
+      res.write(
+        `data: ${JSON.stringify({
+          sources: collectedSources.size > 0 ? Array.from(collectedSources.values()) : undefined,
+          modelUsed: externalResult.modelUsed,
+          modelLabel: profile.label,
+          latencyMs: Date.now() - reqStart,
+          done: true,
+        })}\n\n`
+      );
+      return res.end();
+    }
+
+    if (!apiKey) {
+      res.write(
+        `data: ${JSON.stringify({
+          text: "Notice: GEMINI_API_KEY is not configured in the environment. Please ensure the API key is attached in Settings > Secrets.",
+          done: true,
+        })}\n\n`
+      );
+      return res.end();
+    }
+
+    const ai = getGeminiClient();
     const { modelUsed } = await streamWithFullFallback(
       ai,
       formattedContents,
@@ -2004,10 +2574,15 @@ app.post("/api/chat/stream", async (req, res) => {
       profile
     );
 
+    const attributedModelUsed =
+      profile.provider !== "gemini"
+        ? `${modelUsed} (${profile.label})`
+        : modelUsed;
+
     res.write(
       `data: ${JSON.stringify({
         sources: collectedSources.size > 0 ? Array.from(collectedSources.values()) : undefined,
-        modelUsed,
+        modelUsed: attributedModelUsed,
         modelLabel: profile.label,
         latencyMs: Date.now() - reqStart,
         done: true,
@@ -2037,19 +2612,12 @@ app.post("/api/chat", async (req, res) => {
     clientLocalTime,
     samplingParams,
     modelId = "auto",
+    customModelSpec,
   } = req.body;
 
-  const profile = resolveArenaModelProfile(modelId);
+  const profile = resolveArenaModelProfile(modelId, customModelSpec);
 
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return res.status(500).json({
-        error: "GEMINI_API_KEY is not configured in the environment.",
-      });
-    }
-
-    const ai = getGeminiClient();
     const { fullDateTimePST, compactDateYYYYMMDD } = getFormattedPacificNow(clientLocalTime);
 
     const rawContents: Array<{
@@ -2110,14 +2678,74 @@ app.post("/api/chat", async (req, res) => {
 
     const formattedContents = normalizeConversationHistory(rawContents);
 
-    const systemInstruction = assembleSystemInstruction({
+    let systemInstruction = assembleSystemInstruction({
       focusArea,
       customEt,
       memoryItems,
       isVoiceMode,
       liveDateTimePST: fullDateTimePST,
     });
+    if (profile.styleDirective) {
+      systemInstruction += `\n\n[SELECTED ARENA MODEL PROFILE — ${profile.label}]:\n${profile.styleDirective}`;
+    }
 
+    if (modelId === "moa-ensemble" && process.env.GEMINI_API_KEY) {
+      const ai = getGeminiClient();
+      let moaText = "";
+      const { modelUsed } = await runMixtureOfAgentsStream({
+        ai,
+        formattedContents,
+        systemInstruction,
+        samplingParams,
+        onChunk: (chunkText, chunkSources) => {
+          moaText += chunkText || "";
+          for (const s of chunkSources) {
+            if (!collectedSources.has(s.uri)) {
+              collectedSources.set(s.uri, s);
+            }
+          }
+        },
+      });
+      const sources = Array.from(collectedSources.values());
+      return res.json({
+        text: moaText,
+        sources: sources.length > 0 ? sources : undefined,
+        modelUsed,
+        modelLabel: profile.label,
+        latencyMs: Date.now() - reqStart,
+      });
+    }
+
+    let accumulatedExternal = "";
+    const externalResult = await tryNativeExternalProviderStream({
+      profile,
+      formattedContents,
+      systemInstruction,
+      samplingParams,
+      onChunk: (deltaText) => {
+        accumulatedExternal += deltaText;
+      },
+    });
+
+    if (externalResult.handled && accumulatedExternal) {
+      const sources = Array.from(collectedSources.values());
+      return res.json({
+        text: accumulatedExternal,
+        sources: sources.length > 0 ? sources : undefined,
+        modelUsed: externalResult.modelUsed,
+        modelLabel: profile.label,
+        latencyMs: Date.now() - reqStart,
+      });
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(500).json({
+        error: "GEMINI_API_KEY is not configured in the environment.",
+      });
+    }
+
+    const ai = getGeminiClient();
     const { response, model } = await generateContentWithFallback(
       ai,
       formattedContents,
@@ -2133,11 +2761,15 @@ app.post("/api/chat", async (req, res) => {
     }
 
     const sources = Array.from(collectedSources.values());
+    const attributedModelUsed =
+      profile.provider !== "gemini"
+        ? `${model} (${profile.label})`
+        : model;
 
     res.json({
       text: response.text,
       sources: sources.length > 0 ? sources : undefined,
-      modelUsed: model,
+      modelUsed: attributedModelUsed,
       modelLabel: profile.label,
       latencyMs: Date.now() - reqStart,
     });
@@ -2420,8 +3052,13 @@ app.get("/api/rea/inspect-app", async (req, res) => {
   }
 });
 
+app.all("/api/*", (_req, res) => {
+  res.status(404).json({ error: "API endpoint not found." });
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -2440,4 +3077,9 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export default app;
+

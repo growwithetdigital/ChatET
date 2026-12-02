@@ -451,7 +451,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                 src="/assets/aistudio/Gemini_Generated_Image_w89zfpw89zfpw89z_ca745922.jpeg"
                 alt="ChatET"
                 referrerPolicy="no-referrer"
-                className="w-6 h-6 rounded-full object-cover object-[center_28%] bg-[#040814] border border-sky-400/60"
+                className="block w-7 h-7 rounded-full object-cover object-[center_30%] border border-sky-400/60 shrink-0"
               />
               <span className="font-semibold text-slate-200 tracking-wide">ChatET</span>
               {displayModelLabel && !hasArenaComparison && (

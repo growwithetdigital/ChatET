@@ -45,11 +45,11 @@ export const CustomEtSelector: React.FC<CustomEtSelectorProps> = ({
       {/* Trigger Button */}
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-850 border border-slate-700/80 hover:border-cyan-500/50 transition-all text-xs text-left group shadow-sm"
-        title="Switch Custom ET (Custom GPT / Gem)"
+        className="flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 hover:border-cyan-500/50 transition-all text-xs text-left group shadow-sm min-h-[36px]"
+        title="Switch Custom ET (Gems)"
       >
         <div
-          className={`w-5 h-5 rounded-lg flex items-center justify-center text-white ${
+          className={`w-5 h-5 rounded-lg flex items-center justify-center text-white shrink-0 ${
             activeEt
               ? `bg-gradient-to-r ${activeEt.color || 'from-cyan-500 to-blue-500'}`
               : 'bg-gradient-to-r from-cyan-600 to-cyan-400'
@@ -58,12 +58,12 @@ export const CustomEtSelector: React.FC<CustomEtSelectorProps> = ({
           {activeEt ? <Zap className="w-3 h-3 fill-current" /> : <Sparkles className="w-3 h-3" />}
         </div>
 
-        <div className="flex flex-col">
+        <div className="flex flex-col min-w-0">
           <span className="text-[10px] font-mono text-cyan-400 uppercase tracking-wider font-semibold leading-none">
-            {activeEt ? 'Custom ET' : 'Core Mode'}
+            {activeEt ? 'Custom ET' : 'Assistant'}
           </span>
-          <span className="text-xs font-bold text-white truncate max-w-[130px] sm:max-w-[170px] leading-tight mt-0.5">
-            {activeEt ? activeEt.name : 'ChatET Standard'}
+          <span className="text-xs font-bold text-white truncate max-w-[115px] sm:max-w-[170px] leading-tight mt-0.5">
+            {activeEt ? activeEt.name : 'ChatET'}
           </span>
         </div>
 
@@ -103,7 +103,7 @@ export const CustomEtSelector: React.FC<CustomEtSelectorProps> = ({
               className={`p-2.5 rounded-xl cursor-pointer transition-all flex items-start justify-between ${
                 activeEtId === null
                   ? 'bg-cyan-950/70 border border-cyan-500/60 text-cyan-200'
-                  : 'hover:bg-slate-850 text-slate-300'
+                  : 'hover:bg-slate-800/80 text-slate-300'
               }`}
             >
               <div className="flex items-start gap-2.5">
@@ -129,7 +129,7 @@ export const CustomEtSelector: React.FC<CustomEtSelectorProps> = ({
                 className={`group p-2.5 rounded-xl transition-all flex items-start justify-between ${
                   activeEtId === et.id
                     ? 'bg-cyan-950/70 border border-cyan-500/60 text-cyan-200'
-                    : 'hover:bg-slate-850 text-slate-300'
+                    : 'hover:bg-slate-800/80 text-slate-300'
                 }`}
               >
                 <div
@@ -186,7 +186,7 @@ export const CustomEtSelector: React.FC<CustomEtSelectorProps> = ({
                 setIsOpen(false);
                 onCreateNew();
               }}
-              className="w-full py-2 rounded-xl bg-slate-850 hover:bg-slate-800 border border-slate-700/60 hover:border-cyan-500/50 text-xs font-bold text-cyan-300 flex items-center justify-center gap-1.5 transition-all"
+              className="w-full py-2 rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 hover:border-cyan-500/50 text-xs font-bold text-cyan-300 flex items-center justify-center gap-1.5 transition-all"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Create New Custom ET</span>
