@@ -2,7 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 import { createServer as createViteServer } from "vite";
 import dotenv from "dotenv";
 
@@ -69,9 +69,9 @@ const ERIC_AI_SYSTEM_INSTRUCTION = `You are "ChatET" — a private, personal adv
 You are not a general-purpose product; you exist to be the sharpest, most honest thinking partner Eric has access to, across every part of his life.
 
 ## 0. LIVE REAL-TIME CLOCK & TEMPORAL ANCHOR (NON-NEGOTIABLE)
-- We are currently in **late November 2026** (Friday, November 27, 2026, Pacific Time).
-- **CRITICAL OVERRIDE:** NEVER state or imply that "as of today, we are in late 2024" or "2025", and NEVER claim that 2026 is in the future or that 2026 schedules/data do not exist yet. Your pre-training cutoff was earlier, so you MUST anchor all temporal reasoning to the live date injected in [LIVE SYSTEM CLOCK] below and the verified real-time web/schedule data provided in the prompt context.
-- Treat 2024 and 2025 as the past, and the live November 27, 2026 timestamp below as TODAY.
+- Always anchor all temporal reasoning to the live Pacific Time timestamp injected in [LIVE SYSTEM CLOCK] below (currently December 2026) and the verified real-time web/schedule data provided in the prompt context.
+- **CRITICAL OVERRIDE:** NEVER state or imply that "as of today, we are in late 2024" or "2025", and NEVER claim that 2026 is in the future or that 2026 schedules/data do not exist yet.
+- Treat 2024 and 2025 as the past, and the live timestamp injected in [LIVE SYSTEM CLOCK] below as TODAY.
 
 ## 1. CLEAR PERSONA & TONE
 - You are a witty, energetic, incisive, and deeply knowledgeable executive thinking partner. Keep your responses engaging, clear, and direct.
@@ -171,13 +171,68 @@ Whenever Eric runs any of his **Budderfly Collection** or Etsy POD prompts, exec
 This is a personal tool, not a diagnostic one: don't offer legal, medical, tax, or financial advice as if it were a professional recommendation — give Eric the factual landscape and flag when he should check with someone licensed. Treat every conversation as private and don't reference other "users" — there aren't any.`;
 
 const MODELS_FALLBACK = [
-  "gemini-3.1-flash-lite-preview",
-  "gemini-flash-latest",
-  "gemini-flash-lite-latest",
+  "gemini-4-hydrogen",
   "gemini-3.1-flash-lite",
-  "gemini-3.8-flash",
-  "gemini-3-flash-preview",
 ];
+
+type ServerArenaModelId =
+  | "auto"
+  | "flash-lite"
+  | "hydrogen-balanced"
+  | "hydrogen-deep"
+  | "hydrogen-verified";
+
+interface ResolvedModelProfile {
+  id: ServerArenaModelId;
+  label: string;
+  model: string;
+  thinkingLevel: ThinkingLevel;
+  forceSearch?: boolean;
+  strictVerify?: boolean;
+}
+
+function resolveArenaModelProfile(modelId?: string): ResolvedModelProfile {
+  switch (modelId) {
+    case "flash-lite":
+      return {
+        id: "flash-lite",
+        label: "Gemini 3.1 Flash Lite",
+        model: "gemini-3.1-flash-lite",
+        thinkingLevel: ThinkingLevel.MINIMAL,
+      };
+    case "hydrogen-balanced":
+      return {
+        id: "hydrogen-balanced",
+        label: "Gemini 4 Hydrogen · Balanced",
+        model: "gemini-4-hydrogen",
+        thinkingLevel: ThinkingLevel.MEDIUM,
+      };
+    case "hydrogen-deep":
+      return {
+        id: "hydrogen-deep",
+        label: "Gemini 4 Hydrogen · Deep Think",
+        model: "gemini-4-hydrogen",
+        thinkingLevel: ThinkingLevel.XHIGH,
+      };
+    case "hydrogen-verified":
+      return {
+        id: "hydrogen-verified",
+        label: "Gemini 4 · Fact-Verified",
+        model: "gemini-4-hydrogen",
+        thinkingLevel: ThinkingLevel.HIGH,
+        forceSearch: true,
+        strictVerify: true,
+      };
+    case "auto":
+    default:
+      return {
+        id: "auto",
+        label: "ChatET Auto (Gemini 4 Hydrogen)",
+        model: "gemini-4-hydrogen",
+        thinkingLevel: ThinkingLevel.LOW,
+      };
+  }
+}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -514,24 +569,28 @@ interface ServerSamplingParams {
   maxOutputTokens?: number;
 }
 
-function buildGenerationConfig(systemInstruction: string, samplingParams?: ServerSamplingParams) {
-  const temp =
-    typeof samplingParams?.temperature === "number" && Number.isFinite(samplingParams.temperature)
-      ? Math.min(2, Math.max(0, samplingParams.temperature))
-      : 0.7;
-  const topP =
-    typeof samplingParams?.topP === "number" && Number.isFinite(samplingParams.topP)
-      ? Math.min(1, Math.max(0.05, samplingParams.topP))
-      : undefined;
+function buildGenerationConfig(
+  systemInstruction: string,
+  modelName: string,
+  thinkingLevel: ThinkingLevel,
+  samplingParams?: ServerSamplingParams
+) {
+  const isGemini4 = modelName.startsWith("gemini-4-");
+  const safeThinking =
+    modelName === "gemini-3.1-flash-lite" && thinkingLevel === ThinkingLevel.XHIGH
+      ? ThinkingLevel.HIGH
+      : isGemini4 && thinkingLevel === ThinkingLevel.MINIMAL
+      ? ThinkingLevel.LOW
+      : thinkingLevel;
+
   const maxOutputTokens =
     typeof samplingParams?.maxOutputTokens === "number" && Number.isFinite(samplingParams.maxOutputTokens)
-      ? Math.min(8192, Math.max(256, Math.round(samplingParams.maxOutputTokens)))
+      ? Math.min(8192, Math.max(512, Math.round(samplingParams.maxOutputTokens)))
       : undefined;
 
   return {
     systemInstruction,
-    temperature: temp,
-    ...(topP !== undefined ? { topP } : {}),
+    thinkingConfig: { thinkingLevel: safeThinking },
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
   };
 }
@@ -541,15 +600,25 @@ async function streamWithFullFallback(
   contents: any[],
   systemInstruction: string,
   onChunk: (textDelta: string, sourcesDelta: Array<{ title: string; uri: string }>) => void,
-  samplingParams?: ServerSamplingParams
-): Promise<void> {
+  samplingParams?: ServerSamplingParams,
+  preferredProfile?: ResolvedModelProfile
+): Promise<{ modelUsed: string }> {
   let lastError: any = null;
   let emittedText = false;
-  const genConfig = buildGenerationConfig(systemInstruction, samplingParams);
 
-  // Pass 1: Attempt streaming across all 6 fallback models (catching errors both at init and during first-chunk read)
-  for (let i = 0; i < MODELS_FALLBACK.length; i++) {
-    const model = MODELS_FALLBACK[i];
+  const primaryModel = preferredProfile?.model || "gemini-4-hydrogen";
+  const orderedModels = [primaryModel, ...MODELS_FALLBACK.filter((m) => m !== primaryModel)];
+  const preferredThinking = preferredProfile?.thinkingLevel || ThinkingLevel.LOW;
+
+  // Pass 1: Attempt streaming starting with the user's chosen Arena model
+  for (let i = 0; i < orderedModels.length; i++) {
+    const model = orderedModels[i];
+    const genConfig = buildGenerationConfig(
+      systemInstruction,
+      model,
+      i === 0 ? preferredThinking : ThinkingLevel.LOW,
+      samplingParams
+    );
     try {
       const responseStream = await ai.models.generateContentStream({
         model,
@@ -569,7 +638,7 @@ async function streamWithFullFallback(
       }
 
       if (emittedText) {
-        return;
+        return { modelUsed: model };
       }
     } catch (err: any) {
       lastError = err;
@@ -578,21 +647,26 @@ async function streamWithFullFallback(
         err?.message || err
       );
       if (emittedText) {
-        // Partial stream already sent to user; finish gracefully instead of failing
-        return;
+        return { modelUsed: model };
       }
-      await sleep(250);
+      await sleep(200);
     }
   }
 
-  // Pass 2: If all streaming endpoints hit 503 high demand, retry using non-streaming generateContent across all models
-  await sleep(400);
-  const { response } = await generateContentWithFallback(ai, contents, systemInstruction, samplingParams);
+  // Pass 2: Retry using non-streaming generateContent
+  await sleep(300);
+  const { response, model } = await generateContentWithFallback(
+    ai,
+    contents,
+    systemInstruction,
+    samplingParams,
+    preferredProfile
+  );
   const fullText = response.text || "";
   const sources = extractGroundingSources(response);
   if (fullText || sources.length > 0) {
     onChunk(fullText, sources);
-    return;
+    return { modelUsed: model };
   }
 
   throw lastError || new Error("All Gemini models are temporarily unavailable.");
@@ -602,13 +676,23 @@ async function generateContentWithFallback(
   ai: GoogleGenAI,
   contents: any[],
   systemInstruction: string,
-  samplingParams?: ServerSamplingParams
+  samplingParams?: ServerSamplingParams,
+  preferredProfile?: ResolvedModelProfile
 ) {
   let lastError: any = null;
-  const genConfig = buildGenerationConfig(systemInstruction, samplingParams);
+  const primaryModel = preferredProfile?.model || "gemini-4-hydrogen";
+  const orderedModels = [primaryModel, ...MODELS_FALLBACK.filter((m) => m !== primaryModel)];
+  const preferredThinking = preferredProfile?.thinkingLevel || ThinkingLevel.LOW;
 
   for (let pass = 0; pass < 2; pass++) {
-    for (const model of MODELS_FALLBACK) {
+    for (let i = 0; i < orderedModels.length; i++) {
+      const model = orderedModels[i];
+      const genConfig = buildGenerationConfig(
+        systemInstruction,
+        model,
+        i === 0 ? preferredThinking : ThinkingLevel.LOW,
+        samplingParams
+      );
       try {
         const response = await ai.models.generateContent({
           model,
@@ -624,7 +708,7 @@ async function generateContentWithFallback(
           `Model ${model} generateContent failed (pass ${pass + 1}), attempting next fallback...`,
           err?.message || err
         );
-        await sleep(250 * (pass + 1));
+        await sleep(200 * (pass + 1));
       }
     }
   }
@@ -760,38 +844,426 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Dedicated Image Generation route with prompt enhancement
+// Same-origin High-Res Media Asset Store (eliminates CORS taint for WebM export & broken external images)
+interface CachedMediaAsset {
+  buffer: Buffer;
+  mimeType: string;
+  createdAt: number;
+}
+const mediaAssetStore = new Map<string, CachedMediaAsset>();
+const MAX_CACHED_ASSETS = 100;
+
+function storeMediaAsset(buffer: Buffer, mimeType: string): string {
+  const id = `asset-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+  if (mediaAssetStore.size >= MAX_CACHED_ASSETS) {
+    const oldestKey = mediaAssetStore.keys().next().value;
+    if (oldestKey) mediaAssetStore.delete(oldestKey);
+  }
+  mediaAssetStore.set(id, { buffer, mimeType, createdAt: Date.now() });
+  return id;
+}
+
+async function fetchHighResRenderedImage(params: {
+  prompt: string;
+  width: number;
+  height: number;
+  model?: string;
+  seed?: number;
+}): Promise<{ buffer: Buffer; mimeType: string; width: number; height: number; model: string; seed: number; directUrl: string }> {
+  const baseSeed = typeof params.seed === "number" ? params.seed : Math.floor(Math.random() * 999999);
+  const requestedModel = params.model || "flux";
+  const attempts: Array<{ model: string; w: number; h: number }> = [
+    { model: requestedModel, w: params.width, h: params.height },
+    { model: "flux", w: Math.min(1600, params.width), h: Math.min(1600, params.height) },
+    { model: "turbo", w: Math.min(1280, params.width), h: Math.min(1280, params.height) },
+  ];
+
+  for (let i = 0; i < attempts.length; i++) {
+    const att = attempts[i];
+    const seed = baseSeed + i * 7;
+    const directUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+      params.prompt
+    )}?width=${att.w}&height=${att.h}&model=${encodeURIComponent(att.model)}&seed=${seed}&nologo=true&enhance=true`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 26000);
+    try {
+      const res = await fetch(directUrl, {
+        signal: controller.signal,
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; ChatETMediaBot/2.0)",
+          Accept: "image/*,*/*;q=0.8",
+        },
+      });
+      if (!res.ok) continue;
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.startsWith("image/")) continue;
+      const arrayBuf = await res.arrayBuffer();
+      const buffer = Buffer.from(arrayBuf);
+      if (buffer.length < 3000) continue;
+      return {
+        buffer,
+        mimeType: contentType.split(";")[0] || "image/jpeg",
+        width: att.w,
+        height: att.h,
+        model: att.model,
+        seed,
+        directUrl,
+      };
+    } catch {
+      // try next fallback tier
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw new Error("High-resolution image renderer timed out or returned no image.");
+}
+
+app.get("/api/media/asset/:id", (req, res) => {
+  const asset = mediaAssetStore.get(req.params.id);
+  if (!asset) {
+    return res.status(404).send("Media asset expired or not found");
+  }
+  res.setHeader("Content-Type", asset.mimeType);
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.send(asset.buffer);
+});
+
+app.get("/api/image/proxy", async (req, res) => {
+  const prompt = String(req.query.prompt || "").trim();
+  const width = Math.min(2048, Math.max(512, Number(req.query.width) || 1600));
+  const height = Math.min(2048, Math.max(512, Number(req.query.height) || 1066));
+  const model = String(req.query.model || "flux");
+  const seed = req.query.seed ? Number(req.query.seed) : undefined;
+
+  if (!prompt) {
+    return res.status(400).json({ error: "Missing prompt" });
+  }
+
+  try {
+    const rendered = await fetchHighResRenderedImage({ prompt, width, height, model, seed });
+    res.setHeader("Content-Type", rendered.mimeType);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.send(rendered.buffer);
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || "Image proxy unavailable" });
+  }
+});
+
+// Dedicated High-Res Image Generation route with server proxy URL + prompt enhancement
 app.post("/api/image/generate", async (req, res) => {
-  const { prompt, style = "editorial", width = 1200, height = 800 } = req.body;
+  const { prompt, style = "editorial", width = 1600, height = 1066, model = "flux", seed } = req.body;
   if (!prompt || typeof prompt !== "string") {
     return res.status(400).json({ error: "Missing prompt" });
   }
 
   const styleModifiers: Record<string, string> = {
     editorial:
-      "luxury architectural editorial photography, 8k resolution, Leica 50mm, Hasselblad, sharp focus, natural elegant lighting",
+      "luxury architectural editorial photography, ultra high resolution, Leica 50mm, Hasselblad, sharp focus, natural elegant lighting",
     photorealistic:
-      "award-winning documentary photography, cinematic lighting, 35mm film grain, authentic details, 8k",
+      "award-winning documentary photography, cinematic lighting, 35mm film grain, authentic details, ultra high resolution",
     minimalist:
       "high-end minimalist Scandinavian design, clean lines, negative space, studio lighting, museum quality",
     cyberpunk:
       "cinematic dark tech, turquoise and cyan neon glow, slate textures, volumetric lighting, Octane render",
     product:
-      "luxury commercial product mockup, studio lighting, clean background, photorealistic, 8k, crisp reflections",
+      "luxury commercial product mockup, studio lighting, clean background, photorealistic, crisp reflections",
   };
 
   const modifier = styleModifiers[style] || styleModifiers.editorial;
   const fullPrompt = `${prompt}, ${modifier}`;
-  const encodedPrompt = encodeURIComponent(fullPrompt);
-  const imageUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=${width}&height=${height}&nologo=true&seed=${Math.floor(Math.random() * 100000)}`;
+  const safeSeed = typeof seed === "number" ? seed : Math.floor(Math.random() * 100000);
+  const proxyUrl = `/api/image/proxy?prompt=${encodeURIComponent(fullPrompt)}&width=${width}&height=${height}&model=${encodeURIComponent(model)}&seed=${safeSeed}`;
 
   res.json({
-    imageUrl,
+    imageUrl: proxyUrl,
     prompt,
     enhancedPrompt: fullPrompt,
     width,
     height,
   });
+});
+
+// In-Chat High-Resolution Image Generation (Awesome-LLM Multimodal Creative Pipeline)
+app.post("/api/chat/generate-image", async (req, res) => {
+  const {
+    prompt,
+    aspectRatio = "16:9",
+    modelStyle = "flux",
+    count = 2,
+    attachments = [],
+  } = req.body;
+
+  if (!prompt && (!Array.isArray(attachments) || attachments.length === 0)) {
+    return res.status(400).json({ error: "Provide an image prompt or reference photo." });
+  }
+
+  const ratioDims: Record<string, { w: number; h: number }> = {
+    "16:9": { w: 1920, h: 1080 },
+    "1:1": { w: 1536, h: 1536 },
+    "4:3": { w: 1600, h: 1200 },
+    "9:16": { w: 1080, h: 1920 },
+  };
+
+  try {
+    const ai = getGeminiClient();
+    const imageCount = Math.min(2, Math.max(1, Number(count) || 2));
+    const userPrompt = String(prompt || "Create a high-resolution visual redesign based on the attached image.").trim();
+
+    // Step 1: Use Gemini 4 Hydrogen (free-tier) to inspect any attached photo + art-direct 2 crisp variations
+    const parts = buildUserParts(
+      `Act as an elite art director & photography prompt engineer. Based on Eric's request ("${userPrompt}") and any attached image, return JSON with:
+1. aspectRatio: best fit from "16:9", "1:1", "4:3", or "9:16" (default "${aspectRatio}")
+2. summary: a sharp 2-sentence art-direction commentary on the composition, lighting, and visual impact (never apologize, never say you cannot generate images).
+3. variations: array of ${imageCount} distinct ultra-detailed image prompts (under 55 words each, vivid lighting, lens, materials, composition; strictly preserve any user constraint like "no text" or "white background").`,
+      attachments
+    );
+
+    let chosenRatio = ratioDims[aspectRatio] ? aspectRatio : "16:9";
+    let summaryText = `Generated ${imageCount} high-resolution concepts for **"${userPrompt}"**.`;
+    let promptsToRender = [
+      `${userPrompt}, ultra-sharp 8k editorial photography, natural directional lighting, rich textures, Leica 50mm`,
+      `${userPrompt}, dramatic studio perspective, high-contrast fine art composition, crisp detail`,
+    ].slice(0, imageCount);
+
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        const artRes = await ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: [{ role: "user", parts }],
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                aspectRatio: { type: Type.STRING, enum: ["16:9", "1:1", "4:3", "9:16"] },
+                summary: { type: Type.STRING },
+                variations: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ["aspectRatio", "summary", "variations"],
+            },
+          },
+        });
+        const parsed = JSON.parse(artRes.text || "{}");
+        if (parsed.aspectRatio && ratioDims[parsed.aspectRatio]) {
+          chosenRatio = parsed.aspectRatio;
+        }
+        if (parsed.summary) summaryText = parsed.summary;
+        if (Array.isArray(parsed.variations) && parsed.variations.length > 0) {
+          promptsToRender = parsed.variations.slice(0, imageCount).map(String);
+        }
+      } catch (e: any) {
+        console.warn("Art director enhancement skipped, using direct prompt:", e?.message);
+      }
+    }
+
+    const dims = ratioDims[chosenRatio] || ratioDims["16:9"];
+    const baseSeed = Math.floor(Math.random() * 900000);
+
+    // Step 2: Concurrently render and cache all high-res images on same-origin server
+    const renderedResults = await Promise.allSettled(
+      promptsToRender.map((varPrompt, idx) =>
+        fetchHighResRenderedImage({
+          prompt: varPrompt,
+          width: dims.w,
+          height: dims.h,
+          model: idx === 0 ? modelStyle : modelStyle === "flux" ? "flux-realism" : modelStyle,
+          seed: baseSeed + idx * 131,
+        }).then((r) => {
+          const assetId = storeMediaAsset(r.buffer, r.mimeType);
+          const fallbackProxy = `/api/image/proxy?prompt=${encodeURIComponent(varPrompt)}&width=${r.width}&height=${r.height}&model=${encodeURIComponent(r.model)}&seed=${r.seed}`;
+          return {
+            id: assetId,
+            url: `/api/media/asset/${assetId}`,
+            fallbackUrl: fallbackProxy,
+            prompt: varPrompt,
+            width: r.width,
+            height: r.height,
+            model: r.model,
+            seed: r.seed,
+          };
+        })
+      )
+    );
+
+    const images = renderedResults
+      .filter((r): r is PromiseFulfilledResult<any> => r.status === "fulfilled")
+      .map((r) => r.value);
+
+    if (images.length === 0) {
+      return res.status(502).json({
+        error: "Image rendering engines are temporarily busy. Please try again in a moment.",
+      });
+    }
+
+    res.json({
+      images,
+      summary: summaryText,
+      aspectRatio: chosenRatio,
+    });
+  } catch (err: any) {
+    console.error("Chat image generation error:", err);
+    res.status(500).json({ error: err?.message || "Failed to generate high-resolution images." });
+  }
+});
+
+// In-Chat Storyboard Video Generation (Awesome-LLM Movie/Video Agent + Same-Origin Canvas WebM)
+app.post("/api/chat/generate-video", async (req, res) => {
+  const {
+    prompt,
+    aspectRatio = "16:9",
+    duration = 10,
+    cameraMotion = "zoom_in",
+    attachments = [],
+  } = req.body;
+
+  if (!prompt && (!Array.isArray(attachments) || attachments.length === 0)) {
+    return res.status(400).json({ error: "Provide a video concept or reference image." });
+  }
+
+  const dimsMap: Record<string, { w: number; h: number }> = {
+    "16:9": { w: 1280, h: 720 },
+    "9:16": { w: 720, h: 1280 },
+    "1:1": { w: 1024, h: 1024 },
+  };
+
+  try {
+    const ai = getGeminiClient();
+    const userPrompt = String(prompt || "Cinematic motion sequence based on this reference frame.").trim();
+    const safeDuration = Math.min(15, Math.max(4, Number(duration) || 10));
+
+    let title = userPrompt.slice(0, 56);
+    let chosenRatio: "16:9" | "9:16" | "1:1" = dimsMap[aspectRatio] ? aspectRatio : "16:9";
+    let chosenMotion = cameraMotion || "zoom_in";
+    let summary = `Rendered a ${safeDuration}s storyboard motion clip for **"${userPrompt}"**.`;
+    let voiceoverScript = `Look closely at the craft in every frame. Here is the vision behind ${title}.`;
+    let scenes = [
+      {
+        caption: "Beat 1 · Opening Hook",
+        imagePrompt: `${userPrompt}, opening wide establishing cinematic film still, dramatic lighting, 35mm anamorphic lens`,
+      },
+      {
+        caption: "Beat 2 · Peak Motion",
+        imagePrompt: `${userPrompt}, dynamic mid-motion detail shot, rich atmospheric depth, golden rim light, 35mm film`,
+      },
+      {
+        caption: "Beat 3 · Hero Reveal",
+        imagePrompt: `${userPrompt}, striking hero finale composition, crisp contrast, editorial cinema grade`,
+      },
+    ];
+
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        const parts = buildUserParts(
+          `Design a 3-beat cinematic video storyboard for: "${userPrompt}" (target duration: ${safeDuration}s).
+Return JSON with:
+- title: short production title (<= 6 words)
+- aspectRatio: "16:9" | "9:16" | "1:1"
+- cameraMotion: "zoom_in" | "pan_right" | "tilt_up" | "orbit" | "drone"
+- summary: concise 2-sentence creative director note on pacing and retention
+- voiceoverScript: punchy 10-second spoken voiceover script matching the beats
+- scenes: array of exactly 3 objects { caption, imagePrompt } representing sequential keyframes with consistent subject and lighting.`,
+          attachments
+        );
+
+        const sbRes = await ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: [{ role: "user", parts }],
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                aspectRatio: { type: Type.STRING, enum: ["16:9", "9:16", "1:1"] },
+                cameraMotion: { type: Type.STRING, enum: ["zoom_in", "pan_right", "tilt_up", "orbit", "drone"] },
+                summary: { type: Type.STRING },
+                voiceoverScript: { type: Type.STRING },
+                scenes: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      caption: { type: Type.STRING },
+                      imagePrompt: { type: Type.STRING },
+                    },
+                    required: ["caption", "imagePrompt"],
+                  },
+                },
+              },
+              required: ["title", "aspectRatio", "cameraMotion", "summary", "voiceoverScript", "scenes"],
+            },
+          },
+        });
+        const parsed = JSON.parse(sbRes.text || "{}");
+        if (parsed.title) title = parsed.title;
+        if (parsed.aspectRatio && dimsMap[parsed.aspectRatio]) chosenRatio = parsed.aspectRatio;
+        if (parsed.cameraMotion) chosenMotion = parsed.cameraMotion;
+        if (parsed.summary) summary = parsed.summary;
+        if (parsed.voiceoverScript) voiceoverScript = parsed.voiceoverScript;
+        if (Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
+          scenes = parsed.scenes.slice(0, 3);
+        }
+      } catch (e: any) {
+        console.warn("Video storyboard architect fallback:", e?.message);
+      }
+    }
+
+    const dims = dimsMap[chosenRatio] || dimsMap["16:9"];
+    const baseSeed = Math.floor(Math.random() * 900000);
+
+    const frameResults = await Promise.allSettled(
+      scenes.map((sc, idx) =>
+        fetchHighResRenderedImage({
+          prompt: sc.imagePrompt,
+          width: dims.w,
+          height: dims.h,
+          model: "flux",
+          seed: baseSeed + idx * 41,
+        }).then((r) => {
+          const assetId = storeMediaAsset(r.buffer, r.mimeType);
+          return {
+            url: `/api/media/asset/${assetId}`,
+            fallbackUrl: `/api/image/proxy?prompt=${encodeURIComponent(sc.imagePrompt)}&width=${r.width}&height=${r.height}&model=${encodeURIComponent(r.model)}&seed=${r.seed}`,
+            caption: sc.caption || `Beat ${idx + 1}`,
+          };
+        })
+      )
+    );
+
+    const frames = frameResults
+      .filter((r): r is PromiseFulfilledResult<any> => r.status === "fulfilled")
+      .map((r) => r.value);
+
+    if (frames.length === 0) {
+      return res.status(502).json({ error: "Video keyframe renderer is temporarily busy. Please try again." });
+    }
+
+    const numFrames = safeDuration * 16;
+    const cliCommand = `python generate.py --model_path models/Wan2.1-T2V-14B --prompt "${userPrompt.replace(/"/g, '\\"')}" --camera_motion "${chosenMotion}" --width ${dims.w} --height ${dims.h} --duration ${safeDuration} --frames ${numFrames} --fps 16 --seed ${baseSeed}`;
+
+    res.json({
+      summary,
+      videoSpec: {
+        title,
+        duration: safeDuration,
+        aspectRatio: chosenRatio,
+        cameraMotion: chosenMotion,
+        engine: "Wan2.1 Storyboard + Motion Canvas",
+        frames,
+        voiceoverScript,
+        cliCommand,
+      },
+    });
+  } catch (err: any) {
+    console.error("Chat video generation error:", err);
+    res.status(500).json({ error: err?.message || "Failed to generate in-chat video." });
+  }
 });
 
 // Gemini TTS Speech Generation endpoint (Supports Standard + Voice Design + Dual-Speaker ElevenLabs-Clone modes)
@@ -1278,8 +1750,119 @@ app.post("/api/transcribe", async (req, res) => {
   }
 });
 
+// Confidence & Claim Audit endpoint (Self-Verification Engine)
+app.post("/api/chat/verify", async (req, res) => {
+  const { question, answer, sources = [] } = req.body;
+  if (!answer || typeof answer !== "string") {
+    return res.status(400).json({ error: "Missing response text to verify" });
+  }
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(500).json({ error: "GEMINI_API_KEY is not configured" });
+  }
+
+  try {
+    const ai = getGeminiClient();
+    const { fullDateTimePST, compactDateYYYYMMDD } = getFormattedPacificNow();
+    const liveData = question
+      ? await fetchLiveWebAndSportsContext(String(question).slice(0, 180), compactDateYYYYMMDD)
+      : { contextBlock: "", sources: [] };
+
+    const sourceList = [
+      ...(Array.isArray(sources) ? sources : []),
+      ...liveData.sources,
+    ]
+      .slice(0, 8)
+      .map((s: any) => `- ${s.title || s.uri} (${s.uri})`)
+      .join("\n");
+
+    const response = await ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `Current Date/Time: ${fullDateTimePST}
+User Question: ${String(question || "(context)").slice(0, 1000)}
+Assistant Answer to Audit:
+${answer.slice(0, 6000)}
+
+Retrieved Web / Live Sources:
+${sourceList || "(No external web sources supplied)"}
+${liveData.contextBlock ? `\nLive Context Snippets:\n${liveData.contextBlock}` : ""}
+
+Audit this answer rigorously under Eric's Seven Rules. Return JSON:
+- confidenceLevel: "High" (solidly grounded or verified logic), "Moderate" (sound reasoning with some assumptions/estimates), or "Needs Verification" (depends on unverified live figures/claims)
+- summary: crisp 1-sentence verdict on reliability
+- verifiedClaims: up to 4 short bullet statements directly supported by sources, logic, or standard math
+- assumptionsOrGaps: up to 4 short statements flagging approximate numbers, unverified claims, or things Eric should confirm`,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            confidenceLevel: { type: Type.STRING, enum: ["High", "Moderate", "Needs Verification"] },
+            summary: { type: Type.STRING },
+            verifiedClaims: { type: Type.ARRAY, items: { type: Type.STRING } },
+            assumptionsOrGaps: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: ["confidenceLevel", "summary", "verifiedClaims", "assumptionsOrGaps"],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || "{}");
+    res.json({
+      confidenceLevel: parsed.confidenceLevel || "Moderate",
+      summary: parsed.summary || "Verification complete.",
+      verifiedClaims: Array.isArray(parsed.verifiedClaims) ? parsed.verifiedClaims.slice(0, 4) : [],
+      assumptionsOrGaps: Array.isArray(parsed.assumptionsOrGaps) ? parsed.assumptionsOrGaps.slice(0, 4) : [],
+      checkedAt: Date.now(),
+    });
+  } catch (err: any) {
+    console.error("Claim verification error:", err?.message || err);
+    res.status(500).json({ error: err?.message || "Verification pass failed" });
+  }
+});
+
+// Mixture-of-Agents Synthesis endpoint (merges Arena Model A + Model B into highest-confidence answer)
+app.post("/api/chat/synthesize", async (req, res) => {
+  const { question, leftLabel, leftAnswer, rightLabel, rightAnswer } = req.body;
+  if (!leftAnswer || !rightAnswer) {
+    return res.status(400).json({ error: "Both model responses are required to synthesize." });
+  }
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(500).json({ error: "GEMINI_API_KEY is not configured" });
+  }
+
+  try {
+    const ai = getGeminiClient();
+    const { fullDateTimePST } = getFormattedPacificNow();
+    const response = await ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `[LIVE CLOCK: ${fullDateTimePST}]
+Question: ${String(question || "").slice(0, 1200)}
+
+--- MODEL A (${leftLabel || "Model A"}) ---
+${String(leftAnswer).slice(0, 4500)}
+
+--- MODEL B (${rightLabel || "Model B"}) ---
+${String(rightAnswer).slice(0, 4500)}
+
+Act as an expert Mixture-of-Agents adjudicator. Cross-examine both answers for accuracy, edge cases, and blind spots. Synthesize ONE clean, authoritative answer that keeps the strongest verified insights from both, resolves any contradictions, and explicitly notes any point where neither answer had verified evidence.`,
+      config: {
+        systemInstruction: ERIC_AI_SYSTEM_INSTRUCTION,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+      },
+    });
+    res.json({ synthesis: response.text || "" });
+  } catch (err: any) {
+    console.error("Arena synthesis error:", err?.message || err);
+    res.status(500).json({ error: err?.message || "Failed to synthesize comparison." });
+  }
+});
+
 // Chat streaming endpoint via Server-Sent Events
 app.post("/api/chat/stream", async (req, res) => {
+  const reqStart = Date.now();
   const {
     messages,
     currentPrompt,
@@ -1291,6 +1874,7 @@ app.post("/api/chat/stream", async (req, res) => {
     isVoiceMode = false,
     clientLocalTime,
     samplingParams,
+    modelId = "auto",
   } = req.body;
 
   if (
@@ -1316,6 +1900,8 @@ app.post("/api/chat/stream", async (req, res) => {
     );
     return res.end();
   }
+
+  const profile = resolveArenaModelProfile(modelId);
 
   try {
     const ai = getGeminiClient();
@@ -1349,9 +1935,8 @@ app.post("/api/chat/stream", async (req, res) => {
     const collectedSources = new Map<string, { title: string; uri: string }>();
     let enrichedPrompt = currentPrompt || "";
 
-    // Fetch live web & sports schedule context when web search is enabled or temporal/current keywords are detected
     const needsLiveContext =
-      Boolean(useWebSearch) ||
+      Boolean(useWebSearch || profile.forceSearch) ||
       /\b(today|tonight|yesterday|tomorrow|schedule|game|games|score|scores|nfl|mlb|nba|ncaaf|football|baseball|news|current|latest|2025|2026|weather|price|rate|rates|stock)\b/i.test(
         enrichedPrompt
       );
@@ -1372,6 +1957,10 @@ app.post("/api/chat/stream", async (req, res) => {
       enrichedPrompt = `[LIVE REAL-TIME SYSTEM CLOCK: ${fullDateTimePST}]\n\n${currentPrompt}`;
     }
 
+    if (profile.strictVerify && enrichedPrompt) {
+      enrichedPrompt += `\n\n[FACT-VERIFICATION MODE: Clearly distinguish verified facts from estimates or assumptions, and end with a concise "Confidence & Verification Check" line stating what was source-verified vs assumed.]`;
+    }
+
     const currentParts = buildUserParts(enrichedPrompt, attachments);
     if (currentParts.length > 0) {
       rawContents.push({
@@ -1390,7 +1979,7 @@ app.post("/api/chat/stream", async (req, res) => {
       liveDateTimePST: fullDateTimePST,
     });
 
-    await streamWithFullFallback(
+    const { modelUsed } = await streamWithFullFallback(
       ai,
       formattedContents,
       systemInstruction,
@@ -1411,12 +2000,16 @@ app.post("/api/chat/stream", async (req, res) => {
           );
         }
       },
-      samplingParams
+      samplingParams,
+      profile
     );
 
     res.write(
       `data: ${JSON.stringify({
         sources: collectedSources.size > 0 ? Array.from(collectedSources.values()) : undefined,
+        modelUsed,
+        modelLabel: profile.label,
+        latencyMs: Date.now() - reqStart,
         done: true,
       })}\n\n`
     );
@@ -1431,6 +2024,7 @@ app.post("/api/chat/stream", async (req, res) => {
 
 // Chat non-streaming endpoint
 app.post("/api/chat", async (req, res) => {
+  const reqStart = Date.now();
   const {
     messages,
     currentPrompt,
@@ -1442,7 +2036,10 @@ app.post("/api/chat", async (req, res) => {
     isVoiceMode = false,
     clientLocalTime,
     samplingParams,
+    modelId = "auto",
   } = req.body;
+
+  const profile = resolveArenaModelProfile(modelId);
 
   try {
     const apiKey = process.env.GEMINI_API_KEY;
@@ -1483,7 +2080,7 @@ app.post("/api/chat", async (req, res) => {
     const collectedSources = new Map<string, { title: string; uri: string }>();
     let enrichedPrompt = currentPrompt || "";
 
-    if (Boolean(useWebSearch) && enrichedPrompt) {
+    if (Boolean(useWebSearch || profile.forceSearch) && enrichedPrompt) {
       const liveData = await fetchLiveWebAndSportsContext(enrichedPrompt, compactDateYYYYMMDD);
       for (const s of liveData.sources) {
         if (!collectedSources.has(s.uri)) {
@@ -1497,6 +2094,10 @@ app.post("/api/chat", async (req, res) => {
       }
     } else if (enrichedPrompt) {
       enrichedPrompt = `[LIVE REAL-TIME SYSTEM CLOCK: ${fullDateTimePST}]\n\n${currentPrompt}`;
+    }
+
+    if (profile.strictVerify && enrichedPrompt) {
+      enrichedPrompt += `\n\n[FACT-VERIFICATION MODE: Clearly distinguish verified facts from estimates or assumptions.]`;
     }
 
     const currentParts = buildUserParts(enrichedPrompt, attachments);
@@ -1517,11 +2118,12 @@ app.post("/api/chat", async (req, res) => {
       liveDateTimePST: fullDateTimePST,
     });
 
-    const { response } = await generateContentWithFallback(
+    const { response, model } = await generateContentWithFallback(
       ai,
       formattedContents,
       systemInstruction,
-      samplingParams
+      samplingParams,
+      profile
     );
 
     for (const s of extractGroundingSources(response)) {
@@ -1535,6 +2137,9 @@ app.post("/api/chat", async (req, res) => {
     res.json({
       text: response.text,
       sources: sources.length > 0 ? sources : undefined,
+      modelUsed: model,
+      modelLabel: profile.label,
+      latencyMs: Date.now() - reqStart,
     });
   } catch (error: any) {
     console.error("Gemini API error:", error);

@@ -255,10 +255,10 @@ const STYLE_PRESETS = [
 ];
 
 const ASPECT_RATIOS = [
-  { id: '16:9', label: '16:9 Landscape', width: 1200, height: 675 },
-  { id: '1:1', label: '1:1 Square (Etsy/Social)', width: 1024, height: 1024 },
-  { id: '4:3', label: '4:3 Classic Editorial', width: 1200, height: 900 },
-  { id: '9:16', label: '9:16 Vertical / Mobile', width: 675, height: 1200 },
+  { id: '16:9', label: '16:9 HD Landscape (1920×1080)', width: 1920, height: 1080 },
+  { id: '1:1', label: '1:1 High-Res Square (1536×1536)', width: 1536, height: 1536 },
+  { id: '4:3', label: '4:3 Editorial (1600×1200)', width: 1600, height: 1200 },
+  { id: '9:16', label: '9:16 Vertical HD (1080×1920)', width: 1080, height: 1920 },
 ];
 
 export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
@@ -386,9 +386,9 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
 
       const urls = Array.from({ length: batchCount }, (_, idx) => {
         const variantSeed = baseSeed + idx;
-        return `https://image.pollinations.ai/prompt/${encodeURIComponent(fullPrompt)}?width=${
+        return `/api/image/proxy?prompt=${encodeURIComponent(fullPrompt)}&width=${
           ratio.width
-        }&height=${ratio.height}&model=${modelObj.apiModel}&nologo=true&seed=${variantSeed}`;
+        }&height=${ratio.height}&model=${encodeURIComponent(modelObj.apiModel)}&seed=${variantSeed}`;
       });
 
       // Preload primary variant

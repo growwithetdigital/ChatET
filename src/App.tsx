@@ -24,6 +24,7 @@ import {
   ArrowLeft,
   SlidersHorizontal,
   GitFork,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   Message,
@@ -36,7 +37,11 @@ import {
   SamplingValves,
   ArtifactItem,
   MessageAlternative,
+  ArenaModelId,
+  ClaimAuditResult,
 } from './types';
+import { getArenaModelOption } from './data/arenaModels';
+import { ArenaModelSelector } from './components/ArenaModelSelector';
 import { TAILORED_PROMPTS } from './data/constants';
 import { ChatMessage } from './components/ChatMessage';
 import { SidebarThreads, WorkspaceTab } from './components/SidebarThreads';
@@ -83,6 +88,7 @@ import { streamChatDirectFallback, getLivePacificTimeString } from './utils/clie
 const STORAGE_KEY = 'eric_ai_threads_v1';
 const THEME_STORAGE_KEY = 'chat_et_theme_v1';
 const VALVES_STORAGE_KEY = 'chat_et_valves_v1';
+const MODEL_STORAGE_KEY = 'chat_et_arena_model_v1';
 
 export default function App() {
   // Light / Dark Theme state
@@ -186,6 +192,38 @@ export default function App() {
       // ignore
     }
   }, [valves]);
+
+  // Arena Model Selector & Verification State
+  const [selectedModelId, setSelectedModelId] = useState<ArenaModelId>(() => {
+    try {
+      const saved = localStorage.getItem(MODEL_STORAGE_KEY);
+      if (
+        saved === 'auto' ||
+        saved === 'flash-lite' ||
+        saved === 'hydrogen-balanced' ||
+        saved === 'hydrogen-deep' ||
+        saved === 'hydrogen-verified'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'auto';
+  });
+  const [arenaMode, setArenaMode] = useState(false);
+  const [arenaModelA, setArenaModelA] = useState<ArenaModelId>('auto');
+  const [arenaModelB, setArenaModelB] = useState<ArenaModelId>('hydrogen-deep');
+  const [composerMode, setComposerMode] = useState<'chat' | 'image' | 'video'>('chat');
+  const [chatAspectRatio, setChatAspectRatio] = useState<'16:9' | '1:1' | '4:3' | '9:16'>('16:9');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MODEL_STORAGE_KEY, selectedModelId);
+    } catch {
+      // ignore
+    }
+  }, [selectedModelId]);
 
   // Chat & Grounding state
   const [input, setInput] = useState('');
@@ -633,6 +671,162 @@ export default function App() {
     }
   };
 
+  const detectChatMediaIntent = (text: string): 'chat' | 'image' | 'video' => {
+    const trimmed = text.trim();
+    if (/^\/(imagine|img|image)\b/i.test(trimmed)) return 'image';
+    if (/^\/(animate|vid|video)\b/i.test(trimmed)) return 'video';
+    if (composerMode !== 'chat') return composerMode;
+
+    // Preserve text prompt generation requests (e.g. Budderfly Etsy POD prompt batches or TikTok scripts)
+    if (
+      /\b(image generation prompts?|prompt engineering|write .* prompts?|video script|tiktok script|reels script)\b/i.test(
+        trimmed
+      )
+    ) {
+      return 'chat';
+    }
+
+    if (
+      /\b(generate|create|make|render|animate|turn .* into)\s+(an?\s+)?(short\s+|cinematic\s+|10s\s+|15s\s+)?(video|videos|clip|clips|animation|reel|movie)\b/i.test(
+        trimmed
+      ) ||
+      /^(animate|video)\s*:/i.test(trimmed)
+    ) {
+      return 'video';
+    }
+
+    if (
+      /\b(generate|create|make|draw|render|design|paint|illustrate|show me|produce)\s+(an?\s+)?(high[- ]res\s+|hd\s+|4k\s+|8k\s+)?(image|images|picture|pictures|pic|pics|photo|photos|artwork|illustration|mockup|portrait|poster|wallpaper|logo|visual)\b/i.test(
+        trimmed
+      ) ||
+      /^(draw|render|imagine)\s*:/i.test(trimmed)
+    ) {
+      return 'image';
+    }
+
+    return 'chat';
+  };
+
+  const runSingleModelStream = async (params: {
+    messagesHistory: Array<{ role: 'user' | 'model'; content: string; attachments?: FileAttachment[] }>;
+    currentPrompt: string;
+    focusArea: string;
+    attachments: FileAttachment[];
+    isVoiceMode: boolean;
+    customEtPayload: any;
+    memoryPayload: any[];
+    samplingPayload: { temperature: number; topP: number; maxOutputTokens: number };
+    modelId: ArenaModelId;
+    signal: AbortSignal;
+    onUpdate: (
+      accumulated: string,
+      sources?: GroundingSource[],
+      meta?: { modelUsed?: string; modelLabel?: string; latencyMs?: number }
+    ) => void;
+  }) => {
+    const startTs = Date.now();
+    let accumulatedText = '';
+    let latestSources: GroundingSource[] | undefined = undefined;
+    let resolvedMeta: { modelUsed?: string; modelLabel?: string; latencyMs?: number } = {
+      modelLabel: getArenaModelOption(params.modelId).label,
+    };
+
+    try {
+      const response = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: params.messagesHistory,
+          currentPrompt: params.currentPrompt,
+          focusArea: params.focusArea,
+          attachments: params.attachments,
+          useWebSearch,
+          isVoiceMode: params.isVoiceMode,
+          customEt: params.customEtPayload,
+          memoryItems: params.memoryPayload,
+          samplingParams: params.samplingPayload,
+          modelId: params.modelId,
+          clientLocalTime: getLivePacificTimeString(),
+        }),
+        signal: params.signal,
+      });
+
+      if (!response.ok || !response.body) {
+        throw new Error(`Server status ${response.status}`);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let sseError: string | null = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        const lines = decoder.decode(value, { stream: true }).split('\n');
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          const jsonStr = line.replace('data: ', '').trim();
+          if (!jsonStr) continue;
+          try {
+            const parsed = JSON.parse(jsonStr);
+            if (parsed.error) sseError = parsed.error;
+            if (parsed.text) accumulatedText += parsed.text;
+            if (Array.isArray(parsed.sources) && parsed.sources.length > 0) {
+              latestSources = parsed.sources;
+            }
+            if (parsed.modelUsed || parsed.modelLabel || parsed.latencyMs) {
+              resolvedMeta = {
+                modelUsed: parsed.modelUsed ?? resolvedMeta.modelUsed,
+                modelLabel: parsed.modelLabel ?? resolvedMeta.modelLabel,
+                latencyMs: parsed.latencyMs ?? resolvedMeta.latencyMs,
+              };
+            }
+            params.onUpdate(accumulatedText, latestSources, resolvedMeta);
+          } catch {
+            // ignore partial JSON chunk
+          }
+        }
+      }
+
+      if (sseError && !accumulatedText) {
+        throw new Error(sseError);
+      }
+    } catch (serverErr: any) {
+      if (serverErr?.name === 'AbortError') throw serverErr;
+      if (!accumulatedText) {
+        await streamChatDirectFallback({
+          messages: params.messagesHistory,
+          currentPrompt: params.currentPrompt,
+          focusArea: params.focusArea,
+          attachments: params.attachments,
+          useWebSearch,
+          isVoiceMode: params.isVoiceMode,
+          customEt: params.customEtPayload,
+          memoryItems: params.memoryPayload,
+          samplingParams: params.samplingPayload,
+          modelId: params.modelId,
+          onChunk: (delta, sourcesUpdate, meta) => {
+            if (delta) accumulatedText += delta;
+            if (Array.isArray(sourcesUpdate) && sourcesUpdate.length > 0) {
+              latestSources = sourcesUpdate;
+            }
+            if (meta) resolvedMeta = { ...resolvedMeta, ...meta };
+            params.onUpdate(accumulatedText, latestSources, resolvedMeta);
+          },
+        });
+      }
+    }
+
+    return {
+      text: accumulatedText || 'Analysis complete.',
+      sources: latestSources,
+      modelUsed: resolvedMeta.modelUsed,
+      modelLabel: resolvedMeta.modelLabel || getArenaModelOption(params.modelId).label,
+      latencyMs: resolvedMeta.latencyMs ?? Date.now() - startTs,
+    };
+  };
+
   const handleSendMessage = async (
     customPrompt?: string,
     customAttachments?: FileAttachment[],
@@ -693,17 +887,205 @@ export default function App() {
       }
     }
 
+    const mediaIntent = isVoiceMode ? 'chat' : detectChatMediaIntent(promptToSend);
     const modelMsgId = `msg-model-${nowTs + 1}`;
-    const placeholderModelMessage: Message = {
-      id: modelMsgId,
-      role: 'model',
-      content: '',
-      timestamp: nowTs + 1,
-      focusArea: effectiveLens,
-      isStreaming: true,
-    };
-
     const targetThreadId = activeThread.id;
+
+    // 1. In-Chat High-Res Image Generation Route
+    if (mediaIntent === 'image') {
+      const cleanMediaPrompt = promptToSend.replace(/^\/(imagine|img|image)\s*/i, '').trim();
+      const placeholderImgMsg: Message = {
+        id: modelMsgId,
+        role: 'model',
+        content: `Rendering high-resolution visuals (${chatAspectRatio}) for **"${cleanMediaPrompt || 'attached reference'}"**...`,
+        timestamp: nowTs + 1,
+        focusArea: effectiveLens,
+        modelLabel: 'Open-Gen High-Res · Flux',
+        isStreaming: true,
+      };
+
+      const updatedThreadMeta: Thread = {
+        ...activeThread,
+        title: updatedTitle,
+        customEtId: effectiveEtId || undefined,
+        focusArea: effectiveLens,
+        updatedAt: nowTs,
+        messages: [...activeThread.messages, userMessage, placeholderImgMsg],
+      };
+      setThreads((prev) => prev.map((t) => (t.id === targetThreadId ? updatedThreadMeta : t)));
+      saveThreadToFirestore(updatedThreadMeta).then(() => saveMessageToFirestore(targetThreadId, userMessage));
+
+      setIsStreaming(true);
+      const startTs = Date.now();
+      try {
+        const res = await fetch('/api/chat/generate-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: cleanMediaPrompt,
+            aspectRatio: chatAspectRatio,
+            modelStyle: 'flux',
+            count: 2,
+            attachments: attachmentsToSend,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'High-res image generation failed');
+
+        const finalizedMsg: Message = {
+          ...placeholderImgMsg,
+          content: data.summary || `Generated ${data.images?.length || 1} high-resolution concepts.`,
+          generatedImages: data.images || [],
+          latencyMs: Date.now() - startTs,
+          isStreaming: false,
+        };
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === targetThreadId
+              ? { ...t, messages: t.messages.map((m) => (m.id === modelMsgId ? finalizedMsg : m)) }
+              : t
+          )
+        );
+        saveMessageToFirestore(targetThreadId, finalizedMsg);
+        onCompleteCallback?.(finalizedMsg.content);
+      } catch (err: any) {
+        const errMsg: Message = {
+          ...placeholderImgMsg,
+          content: `Could not complete high-res image render: ${err?.message || 'Try refining your prompt.'}`,
+          isStreaming: false,
+        };
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === targetThreadId
+              ? { ...t, messages: t.messages.map((m) => (m.id === modelMsgId ? errMsg : m)) }
+              : t
+          )
+        );
+      } finally {
+        setIsStreaming(false);
+        setComposerMode('chat');
+      }
+      return;
+    }
+
+    // 2. In-Chat Storyboard Video Generation Route
+    if (mediaIntent === 'video') {
+      const cleanVidPrompt = promptToSend.replace(/^\/(animate|vid|video)\s*/i, '').trim();
+      const videoRatio = chatAspectRatio === '4:3' ? '16:9' : chatAspectRatio;
+      const placeholderVidMsg: Message = {
+        id: modelMsgId,
+        role: 'model',
+        content: `Directing a 3-beat motion storyboard (${videoRatio}) for **"${cleanVidPrompt || 'attached reference'}"**...`,
+        timestamp: nowTs + 1,
+        focusArea: effectiveLens,
+        modelLabel: 'Wan2.1 Storyboard + Motion Canvas',
+        isStreaming: true,
+      };
+
+      const updatedThreadMeta: Thread = {
+        ...activeThread,
+        title: updatedTitle,
+        customEtId: effectiveEtId || undefined,
+        focusArea: effectiveLens,
+        updatedAt: nowTs,
+        messages: [...activeThread.messages, userMessage, placeholderVidMsg],
+      };
+      setThreads((prev) => prev.map((t) => (t.id === targetThreadId ? updatedThreadMeta : t)));
+      saveThreadToFirestore(updatedThreadMeta).then(() => saveMessageToFirestore(targetThreadId, userMessage));
+
+      setIsStreaming(true);
+      const startTs = Date.now();
+      try {
+        const res = await fetch('/api/chat/generate-video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: cleanVidPrompt,
+            aspectRatio: videoRatio,
+            duration: 10,
+            cameraMotion: 'zoom_in',
+            attachments: attachmentsToSend,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'In-chat video generation failed');
+
+        const finalizedMsg: Message = {
+          ...placeholderVidMsg,
+          content: data.summary || `Storyboard clip ready for **"${cleanVidPrompt}"**.`,
+          generatedVideo: data.videoSpec,
+          latencyMs: Date.now() - startTs,
+          isStreaming: false,
+        };
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === targetThreadId
+              ? { ...t, messages: t.messages.map((m) => (m.id === modelMsgId ? finalizedMsg : m)) }
+              : t
+          )
+        );
+        saveMessageToFirestore(targetThreadId, finalizedMsg);
+        onCompleteCallback?.(finalizedMsg.content);
+      } catch (err: any) {
+        const errMsg: Message = {
+          ...placeholderVidMsg,
+          content: `Could not complete storyboard video: ${err?.message || 'Try again shortly.'}`,
+          isStreaming: false,
+        };
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === targetThreadId
+              ? { ...t, messages: t.messages.map((m) => (m.id === modelMsgId ? errMsg : m)) }
+              : t
+          )
+        );
+      } finally {
+        setIsStreaming(false);
+        setComposerMode('chat');
+      }
+      return;
+    }
+
+    // 3. Standard Single-Model OR Side-by-Side Arena Battle Chat
+    const leftOpt = getArenaModelOption(arenaModelA);
+    const rightOpt = getArenaModelOption(arenaModelB);
+    const activeOpt = getArenaModelOption(selectedModelId);
+
+    const placeholderModelMessage: Message = arenaMode && !isVoiceMode
+      ? {
+          id: modelMsgId,
+          role: 'model',
+          content: '',
+          timestamp: nowTs + 1,
+          focusArea: effectiveLens,
+          isStreaming: true,
+          arenaComparison: {
+            active: true,
+            left: {
+              modelId: arenaModelA,
+              modelLabel: leftOpt.label,
+              content: '',
+              isStreaming: true,
+            },
+            right: {
+              modelId: arenaModelB,
+              modelLabel: rightOpt.label,
+              content: '',
+              isStreaming: true,
+            },
+          },
+        }
+      : {
+          id: modelMsgId,
+          role: 'model',
+          content: '',
+          timestamp: nowTs + 1,
+          focusArea: effectiveLens,
+          modelId: selectedModelId,
+          modelLabel: activeOpt.label,
+          isStreaming: true,
+        };
+
     const updatedThreadMeta: Thread = {
       ...activeThread,
       title: updatedTitle,
@@ -725,251 +1107,531 @@ export default function App() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    let accumulatedText = '';
-    let latestSources: GroundingSource[] | undefined = undefined;
+    const messagesHistory = activeThread.messages.map((m) => ({
+      role: m.role,
+      content: m.content,
+      attachments: m.attachments,
+    }));
 
-    const applyStreamUpdate = (textDelta: string, sourcesUpdate?: GroundingSource[]) => {
-      if (textDelta) {
-        accumulatedText += textDelta;
-      }
-      if (Array.isArray(sourcesUpdate) && sourcesUpdate.length > 0) {
-        latestSources = sourcesUpdate;
-      }
-      if (textDelta || sourcesUpdate) {
-        setThreads((prev) =>
-          prev.map((t) => {
-            if (t.id === targetThreadId) {
-              const msgs = [...t.messages];
-              const last = msgs[msgs.length - 1];
-              if (last && last.role === 'model') {
-                msgs[msgs.length - 1] = {
-                  ...last,
-                  content: accumulatedText,
-                  sources: latestSources,
-                };
-              }
-              return { ...t, messages: msgs };
-            }
-            return t;
-          })
-        );
-      }
+    const customEtPayload = effectiveCustomEt
+      ? {
+          name: effectiveCustomEt.name,
+          tagline: effectiveCustomEt.tagline,
+          instructions: effectiveCustomEt.instructions,
+          files: effectiveCustomEt.files,
+        }
+      : undefined;
+
+    const memoryPayload = memoryItems.map((m) => ({
+      id: m.id,
+      category: m.category,
+      content: m.content,
+    }));
+
+    const samplingPayload = {
+      temperature: valves.temperature,
+      topP: valves.topP,
+      maxOutputTokens: valves.maxOutputTokens,
     };
 
     try {
-      const messagesHistory = activeThread.messages.map((m) => ({
-        role: m.role,
-        content: m.content,
-        attachments: m.attachments,
-      }));
-
-      const customEtPayload = effectiveCustomEt
-        ? {
-            name: effectiveCustomEt.name,
-            tagline: effectiveCustomEt.tagline,
-            instructions: effectiveCustomEt.instructions,
-            files: effectiveCustomEt.files,
-          }
-        : undefined;
-
-      const memoryPayload = memoryItems.map((m) => ({
-        id: m.id,
-        category: m.category,
-        content: m.content,
-      }));
-
-      let usedDirectFallback = false;
-      const samplingPayload = {
-        temperature: valves.temperature,
-        topP: valves.topP,
-        maxOutputTokens: valves.maxOutputTokens,
-      };
-
-      try {
-        const response = await fetch('/api/chat/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            messages: messagesHistory,
+      if (arenaMode && !isVoiceMode) {
+        const [leftRes, rightRes] = await Promise.all([
+          runSingleModelStream({
+            messagesHistory,
             currentPrompt: promptToSend,
             focusArea: effectiveLens,
             attachments: attachmentsToSend,
-            useWebSearch,
-            isVoiceMode,
-            customEt: customEtPayload,
-            memoryItems: memoryPayload,
-            samplingParams: samplingPayload,
-            clientLocalTime: getLivePacificTimeString(),
+            isVoiceMode: false,
+            customEtPayload,
+            memoryPayload,
+            samplingPayload,
+            modelId: arenaModelA,
+            signal: controller.signal,
+            onUpdate: (acc, srcs, meta) => {
+              setThreads((prev) =>
+                prev.map((t) => {
+                  if (t.id !== targetThreadId) return t;
+                  return {
+                    ...t,
+                    messages: t.messages.map((m) =>
+                      m.id === modelMsgId && m.arenaComparison
+                        ? {
+                            ...m,
+                            arenaComparison: {
+                              ...m.arenaComparison,
+                              left: {
+                                ...m.arenaComparison.left,
+                                content: acc,
+                                sources: srcs,
+                                modelUsed: meta?.modelUsed,
+                                latencyMs: meta?.latencyMs,
+                              },
+                            },
+                          }
+                        : m
+                    ),
+                  };
+                })
+              );
+            },
           }),
+          runSingleModelStream({
+            messagesHistory,
+            currentPrompt: promptToSend,
+            focusArea: effectiveLens,
+            attachments: attachmentsToSend,
+            isVoiceMode: false,
+            customEtPayload,
+            memoryPayload,
+            samplingPayload,
+            modelId: arenaModelB,
+            signal: controller.signal,
+            onUpdate: (acc, srcs, meta) => {
+              setThreads((prev) =>
+                prev.map((t) => {
+                  if (t.id !== targetThreadId) return t;
+                  return {
+                    ...t,
+                    messages: t.messages.map((m) =>
+                      m.id === modelMsgId && m.arenaComparison
+                        ? {
+                            ...m,
+                            arenaComparison: {
+                              ...m.arenaComparison,
+                              right: {
+                                ...m.arenaComparison.right,
+                                content: acc,
+                                sources: srcs,
+                                modelUsed: meta?.modelUsed,
+                                latencyMs: meta?.latencyMs,
+                              },
+                            },
+                          }
+                        : m
+                    ),
+                  };
+                })
+              );
+            },
+          }),
+        ]);
+
+        const finalizedArenaMsg: Message = {
+          ...placeholderModelMessage,
+          content: `**${leftRes.modelLabel}:**\n${leftRes.text}\n\n---\n\n**${rightRes.modelLabel}:**\n${rightRes.text}`,
+          isStreaming: false,
+          arenaComparison: {
+            active: true,
+            left: {
+              modelId: arenaModelA,
+              modelLabel: leftRes.modelLabel,
+              modelUsed: leftRes.modelUsed,
+              content: leftRes.text,
+              sources: leftRes.sources,
+              latencyMs: leftRes.latencyMs,
+              isStreaming: false,
+            },
+            right: {
+              modelId: arenaModelB,
+              modelLabel: rightRes.modelLabel,
+              modelUsed: rightRes.modelUsed,
+              content: rightRes.text,
+              sources: rightRes.sources,
+              latencyMs: rightRes.latencyMs,
+              isStreaming: false,
+            },
+          },
+        };
+
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === targetThreadId
+              ? { ...t, messages: t.messages.map((m) => (m.id === modelMsgId ? finalizedArenaMsg : m)) }
+              : t
+          )
+        );
+        saveMessageToFirestore(targetThreadId, finalizedArenaMsg);
+        onCompleteCallback?.(leftRes.text);
+      } else {
+        const result = await runSingleModelStream({
+          messagesHistory,
+          currentPrompt: promptToSend,
+          focusArea: effectiveLens,
+          attachments: attachmentsToSend,
+          isVoiceMode,
+          customEtPayload,
+          memoryPayload,
+          samplingPayload,
+          modelId: selectedModelId,
           signal: controller.signal,
+          onUpdate: (acc, srcs, meta) => {
+            setThreads((prev) =>
+              prev.map((t) => {
+                if (t.id !== targetThreadId) return t;
+                return {
+                  ...t,
+                  messages: t.messages.map((m) =>
+                    m.id === modelMsgId
+                      ? {
+                          ...m,
+                          content: acc,
+                          sources: srcs,
+                          modelUsed: meta?.modelUsed ?? m.modelUsed,
+                          modelLabel: meta?.modelLabel ?? m.modelLabel,
+                          latencyMs: meta?.latencyMs ?? m.latencyMs,
+                        }
+                      : m
+                  ),
+                };
+              })
+            );
+          },
         });
 
-        if (!response.ok || !response.body) {
-          throw new Error(`Server status ${response.status}`);
-        }
+        const initialAlt: MessageAlternative = {
+          id: modelMsgId,
+          content: result.text,
+          timestamp: placeholderModelMessage.timestamp,
+          sources: result.sources,
+          rating: null,
+          samplingParams: samplingPayload,
+          modelId: selectedModelId,
+          modelLabel: result.modelLabel,
+          modelUsed: result.modelUsed,
+          latencyMs: result.latencyMs,
+        };
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let sseError: string | null = null;
+        const finalizedModelMsg: Message = {
+          ...placeholderModelMessage,
+          content: result.text,
+          sources: result.sources,
+          modelId: selectedModelId,
+          modelLabel: result.modelLabel,
+          modelUsed: result.modelUsed,
+          latencyMs: result.latencyMs,
+          isStreaming: false,
+          samplingParams: samplingPayload,
+          alternatives: [initialAlt],
+          activeAltIndex: 0,
+        };
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === targetThreadId
+              ? { ...t, messages: t.messages.map((m) => (m.id === modelMsgId ? finalizedModelMsg : m)) }
+              : t
+          )
+        );
 
-          const rawChunk = decoder.decode(value, { stream: true });
-          const lines = rawChunk.split('\n');
-
-          for (const line of lines) {
-            if (line.startsWith('data: ')) {
-              const jsonStr = line.replace('data: ', '').trim();
-              if (!jsonStr) continue;
-
-              try {
-                const parsed = JSON.parse(jsonStr);
-                if (parsed.error) {
-                  sseError = parsed.error;
-                }
-                applyStreamUpdate(parsed.text || '', parsed.sources);
-              } catch (err) {
-                console.warn('Could not parse SSE chunk', err);
-              }
-            }
-          }
-        }
-
-        if (sseError && !accumulatedText) {
-          throw new Error(sseError);
-        }
-      } catch (serverErr: any) {
-        if (serverErr?.name === 'AbortError') {
-          throw serverErr;
-        }
-        // If backend stream failed or returned 503/404, try non-streaming /api/chat first, then direct client Gemini fallback
-        if (!accumulatedText) {
-          let recoveredOnRest = false;
-          try {
-            const restRes = await fetch('/api/chat', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                messages: messagesHistory,
-                currentPrompt: promptToSend,
-                focusArea: effectiveLens,
-                attachments: attachmentsToSend,
-                useWebSearch,
-                isVoiceMode,
-                customEt: customEtPayload,
-                memoryItems: memoryPayload,
-                samplingParams: samplingPayload,
-                clientLocalTime: getLivePacificTimeString(),
-              }),
-              signal: controller.signal,
-            });
-            if (restRes.ok) {
-              const restData = await restRes.json();
-              if (restData?.text) {
-                applyStreamUpdate(restData.text, restData.sources);
-                recoveredOnRest = true;
-              }
-            }
-          } catch {
-            // proceed to direct client fallback
-          }
-
-          if (!recoveredOnRest && !accumulatedText) {
-            usedDirectFallback = true;
-            await streamChatDirectFallback({
-              messages: messagesHistory,
-              currentPrompt: promptToSend,
-              focusArea: effectiveLens,
-              attachments: attachmentsToSend,
-              useWebSearch,
-              isVoiceMode,
-              customEt: customEtPayload,
-              memoryItems: memoryPayload,
-              samplingParams: samplingPayload,
-              onChunk: (textDelta, sourcesUpdate) => {
-                applyStreamUpdate(textDelta, sourcesUpdate);
-              },
-            });
-          }
-        } else {
-          throw serverErr;
-        }
+        saveMessageToFirestore(targetThreadId, finalizedModelMsg);
+        onCompleteCallback?.(result.text);
       }
-
-      void usedDirectFallback;
-
-      const finalContent = accumulatedText || 'Analysis complete.';
-      const initialAlt: MessageAlternative = {
-        id: modelMsgId,
-        content: finalContent,
-        timestamp: placeholderModelMessage.timestamp,
-        sources: latestSources,
-        rating: null,
-        samplingParams: samplingPayload,
-      };
-
-      const finalizedModelMsg: Message = {
-        ...placeholderModelMessage,
-        content: finalContent,
-        sources: latestSources,
-        isStreaming: false,
-        samplingParams: samplingPayload,
-        alternatives: [initialAlt],
-        activeAltIndex: 0,
-      };
-
-      setThreads((prev) =>
-        prev.map((t) => {
-          if (t.id === targetThreadId) {
-            const msgs = [...t.messages];
-            const last = msgs[msgs.length - 1];
-            if (last && last.role === 'model') {
-              msgs[msgs.length - 1] = finalizedModelMsg;
-            }
-            return { ...t, messages: msgs };
-          }
-          return t;
-        })
-      );
-
-      saveMessageToFirestore(targetThreadId, finalizedModelMsg);
-      onCompleteCallback?.(accumulatedText);
     } catch (err: any) {
       if (err.name === 'AbortError') {
         console.log('Stream aborted');
       } else {
         console.error('Error fetching stream', err);
-        const fallbackMsgContent =
-          accumulatedText ||
-          `Connection note: Unable to retrieve response. ${err?.message || 'Please check your connection or attached API credentials.'}`;
-
         const errorModelMsg: Message = {
           ...placeholderModelMessage,
-          content: fallbackMsgContent,
+          content: `Connection note: Unable to retrieve response. ${err?.message || 'Please check your connection.'}`,
           isStreaming: false,
         };
 
         setThreads((prev) =>
-          prev.map((t) => {
-            if (t.id === targetThreadId) {
-              const msgs = [...t.messages];
-              const last = msgs[msgs.length - 1];
-              if (last && last.role === 'model') {
-                msgs[msgs.length - 1] = errorModelMsg;
-              }
-              return { ...t, messages: msgs };
-            }
-            return t;
-          })
+          prev.map((t) =>
+            t.id === targetThreadId
+              ? { ...t, messages: t.messages.map((m) => (m.id === modelMsgId ? errorModelMsg : m)) }
+              : t
+          )
         );
-        onCompleteCallback?.(fallbackMsgContent);
+        onCompleteCallback?.(errorModelMsg.content);
       }
     } finally {
       setIsStreaming(false);
       abortControllerRef.current = null;
     }
+  };
+
+  // Confidence & Claim Audit handler
+  const handleVerifyMessage = async (messageId: string) => {
+    const modelIdx = activeThread.messages.findIndex((m) => m.id === messageId);
+    if (modelIdx < 0) return;
+    const targetMsg = activeThread.messages[modelIdx];
+    let questionText = '';
+    for (let i = modelIdx - 1; i >= 0; i--) {
+      if (activeThread.messages[i].role === 'user') {
+        questionText = activeThread.messages[i].content;
+        break;
+      }
+    }
+
+    try {
+      const res = await fetch('/api/chat/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question: questionText,
+          answer: targetMsg.content,
+          sources: targetMsg.sources || [],
+        }),
+      });
+      if (!res.ok) throw new Error('Verification audit failed');
+      const audit: ClaimAuditResult = await res.json();
+
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.id !== activeThread.id) return t;
+          return {
+            ...t,
+            messages: t.messages.map((m) =>
+              m.id === messageId ? { ...m, claimAudit: audit } : m
+            ),
+          };
+        })
+      );
+    } catch (err: any) {
+      setNoticeBanner(err?.message || 'Could not run claim verification audit.');
+      setTimeout(() => setNoticeBanner(null), 4000);
+    }
+  };
+
+  // Arena Second-Opinion Comparison on an existing response
+  const handleCompareMessage = async (messageId: string, compareModelId?: ArenaModelId) => {
+    const modelIdx = activeThread.messages.findIndex((m) => m.id === messageId);
+    if (modelIdx < 0 || isStreaming) return;
+    const targetMsg = activeThread.messages[modelIdx];
+
+    let userIdx = -1;
+    for (let i = modelIdx - 1; i >= 0; i--) {
+      if (activeThread.messages[i].role === 'user') {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) return;
+
+    const leftModelId: ArenaModelId = targetMsg.modelId || selectedModelId;
+    const rightModelId: ArenaModelId =
+      compareModelId ||
+      (leftModelId === 'hydrogen-deep' ? 'hydrogen-verified' : 'hydrogen-deep');
+    const rightOpt = getArenaModelOption(rightModelId);
+    const targetThreadId = activeThread.id;
+
+    // Put message into active comparison layout immediately
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== targetThreadId) return t;
+        return {
+          ...t,
+          messages: t.messages.map((m) =>
+            m.id === messageId
+              ? {
+                  ...m,
+                  arenaComparison: {
+                    active: true,
+                    left: {
+                      modelId: leftModelId,
+                      modelLabel: m.modelLabel || getArenaModelOption(leftModelId).label,
+                      modelUsed: m.modelUsed,
+                      content: m.content,
+                      sources: m.sources,
+                      latencyMs: m.latencyMs,
+                      isStreaming: false,
+                    },
+                    right: {
+                      modelId: rightModelId,
+                      modelLabel: rightOpt.label,
+                      content: '',
+                      isStreaming: true,
+                    },
+                  },
+                }
+              : m
+          ),
+        };
+      })
+    );
+
+    const controller = new AbortController();
+    const effectiveCustomEt = customEts.find((et) => et.id === activeEtId);
+    const effectiveLens = effectiveCustomEt?.focusArea || activeLens || 'all';
+
+    try {
+      const rightResult = await runSingleModelStream({
+        messagesHistory: activeThread.messages.slice(0, userIdx).map((m) => ({
+          role: m.role,
+          content: m.content,
+          attachments: m.attachments,
+        })),
+        currentPrompt: activeThread.messages[userIdx].content,
+        focusArea: effectiveLens,
+        attachments: activeThread.messages[userIdx].attachments || [],
+        isVoiceMode: false,
+        customEtPayload: effectiveCustomEt
+          ? {
+              name: effectiveCustomEt.name,
+              tagline: effectiveCustomEt.tagline,
+              instructions: effectiveCustomEt.instructions,
+              files: effectiveCustomEt.files,
+            }
+          : undefined,
+        memoryPayload: memoryItems.map((m) => ({
+          id: m.id,
+          category: m.category,
+          content: m.content,
+        })),
+        samplingPayload: {
+          temperature: valves.temperature,
+          topP: valves.topP,
+          maxOutputTokens: valves.maxOutputTokens,
+        },
+        modelId: rightModelId,
+        signal: controller.signal,
+        onUpdate: (acc, srcs, meta) => {
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.id !== targetThreadId
+                ? t
+                : {
+                    ...t,
+                    messages: t.messages.map((m) =>
+                      m.id === messageId && m.arenaComparison
+                        ? {
+                            ...m,
+                            arenaComparison: {
+                              ...m.arenaComparison,
+                              right: {
+                                ...m.arenaComparison.right,
+                                content: acc,
+                                sources: srcs,
+                                modelUsed: meta?.modelUsed,
+                                latencyMs: meta?.latencyMs,
+                              },
+                            },
+                          }
+                        : m
+                    ),
+                  }
+            )
+          );
+        },
+      });
+
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id !== targetThreadId
+            ? t
+            : {
+                ...t,
+                messages: t.messages.map((m) =>
+                  m.id === messageId && m.arenaComparison
+                    ? {
+                        ...m,
+                        arenaComparison: {
+                          ...m.arenaComparison,
+                          right: {
+                            modelId: rightModelId,
+                            modelLabel: rightResult.modelLabel,
+                            modelUsed: rightResult.modelUsed,
+                            content: rightResult.text,
+                            sources: rightResult.sources,
+                            latencyMs: rightResult.latencyMs,
+                            isStreaming: false,
+                          },
+                        },
+                      }
+                    : m
+                ),
+              }
+        )
+      );
+    } catch (err: any) {
+      setNoticeBanner(err?.message || 'Comparison model failed to respond.');
+      setTimeout(() => setNoticeBanner(null), 4000);
+    }
+  };
+
+  const handleArenaVote = (messageId: string, winner: 'left' | 'right' | 'tie') => {
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== activeThread.id) return t;
+        return {
+          ...t,
+          messages: t.messages.map((m) =>
+            m.id === messageId && m.arenaComparison
+              ? {
+                  ...m,
+                  arenaComparison: {
+                    ...m.arenaComparison,
+                    winner,
+                  },
+                }
+              : m
+          ),
+        };
+      })
+    );
+  };
+
+  const handleArenaSynthesize = async (messageId: string) => {
+    const modelIdx = activeThread.messages.findIndex((m) => m.id === messageId);
+    if (modelIdx < 0) return;
+    const msg = activeThread.messages[modelIdx];
+    if (!msg.arenaComparison) return;
+
+    let question = '';
+    for (let i = modelIdx - 1; i >= 0; i--) {
+      if (activeThread.messages[i].role === 'user') {
+        question = activeThread.messages[i].content;
+        break;
+      }
+    }
+
+    try {
+      const res = await fetch('/api/chat/synthesize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question,
+          leftLabel: msg.arenaComparison.left.modelLabel,
+          leftAnswer: msg.arenaComparison.left.content,
+          rightLabel: msg.arenaComparison.right.modelLabel,
+          rightAnswer: msg.arenaComparison.right.content,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Synthesis failed');
+
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id !== activeThread.id
+            ? t
+            : {
+                ...t,
+                messages: t.messages.map((m) =>
+                  m.id === messageId && m.arenaComparison
+                    ? {
+                        ...m,
+                        arenaComparison: {
+                          ...m.arenaComparison,
+                          synthesis: data.synthesis,
+                        },
+                      }
+                    : m
+                ),
+              }
+        )
+      );
+    } catch (err: any) {
+      setNoticeBanner(err?.message || 'Could not synthesize responses.');
+      setTimeout(() => setNoticeBanner(null), 4000);
+    }
+  };
+
+  const handleAnimateImageInChat = (_imageUrl: string, prompt: string) => {
+    setComposerMode('video');
+    handleSendMessage(`/animate ${prompt}`);
   };
 
   // LAION Open-Assistant: RLHF preference thumbs feedback
@@ -1304,6 +1966,26 @@ export default function App() {
 
   const builtInSlashCommands: SlashOption[] = [
     {
+      command: '/imagine',
+      title: 'Generate High-Res Images Right in Chat',
+      subtitle: '1920×1080 / 1536×1536 Flux & Realism variations right here',
+      run: () => {
+        setComposerMode('image');
+        setInput('');
+        setTimeout(() => textareaRef.current?.focus(), 20);
+      },
+    },
+    {
+      command: '/animate',
+      title: 'Generate Storyboard Video Right in Chat',
+      subtitle: '3-beat motion animation + voiceover + .webm download',
+      run: () => {
+        setComposerMode('video');
+        setInput('');
+        setTimeout(() => textareaRef.current?.focus(), 20);
+      },
+    },
+    {
       command: '/valves',
       title: 'Model Valves & Sampling Controls',
       subtitle: `Temp ${valves.temperature} · Top-P ${valves.topP} · Max ${valves.maxOutputTokens}`,
@@ -1471,7 +2153,7 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-screen w-full chatet-cosmic-bg text-slate-100 overflow-hidden font-sans">
+    <div className="flex h-[100dvh] w-full chatet-cosmic-bg text-slate-100 overflow-hidden font-sans">
       {/* Sidebar Drawer / Menu */}
       <SidebarThreads
         threads={threads}
@@ -1529,13 +2211,13 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-72 relative h-full">
-        {/* Clean Minimal Gemini-Style Header */}
-        <header className="h-14 px-4 sm:px-6 bg-[#040814]/90 border-b border-sky-500/15 backdrop-blur-md flex items-center justify-between z-20 flex-shrink-0">
+        {/* Clean Minimal Gemini + Arena Header */}
+        <header className="h-14 px-3 sm:px-6 bg-[#040814]/90 border-b border-sky-500/15 backdrop-blur-md flex items-center justify-between gap-2 z-20 flex-shrink-0">
           {/* Left: Mobile Menu + Brand + Model/ET Switcher */}
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
             <button
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              className="lg:hidden p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 shrink-0"
               title="Open menu"
             >
               <Menu className="w-5 h-5" />
@@ -1543,10 +2225,23 @@ export default function App() {
 
             <button
               onClick={() => setActiveTab('chat')}
-              className="font-heading font-extrabold text-base tracking-tight text-white hidden sm:inline-block shrink-0 whitespace-nowrap"
+              className="font-heading font-extrabold text-base tracking-tight text-white hidden md:inline-block shrink-0 whitespace-nowrap"
             >
               Chat<span className="text-sky-400">ET</span>
             </button>
+
+            <ArenaModelSelector
+              selectedModelId={selectedModelId}
+              onSelectModel={setSelectedModelId}
+              arenaMode={arenaMode}
+              onToggleArenaMode={setArenaMode}
+              arenaModelA={arenaModelA}
+              arenaModelB={arenaModelB}
+              onChangeArenaPair={(a, b) => {
+                setArenaModelA(a);
+                setArenaModelB(b);
+              }}
+            />
 
             <CustomEtSelector
               customEts={customEts}
@@ -1871,18 +2566,18 @@ export default function App() {
             )}
 
             {activeThread.messages.length === 0 ? (
-              /* Familiar Gemini-Style Minimal Homescreen with Uploaded ChatET Cosmic Artwork */
-              <div className="flex-1 overflow-y-auto px-4 sm:px-6 flex flex-col items-center justify-center pb-10">
+              /* Familiar Gemini-Style Minimal Homescreen with Uncropped 3:4 ChatET Cosmic Artwork */
+              <div className="flex-1 overflow-y-auto px-3 sm:px-6 flex flex-col items-center justify-center py-4 sm:pb-10">
                 <div className="w-full max-w-3xl mx-auto flex flex-col items-center">
-                  <div className="mb-4 relative">
+                  <div className="mb-3 sm:mb-4 relative flex justify-center">
                     {!heroImgError ? (
-                      <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-3xl overflow-hidden border border-sky-400/40 shadow-[0_0_40px_rgba(56,189,248,0.28)] bg-[#040814]">
+                      <div className="w-36 sm:w-44 md:w-48 aspect-[3/4] max-h-[28dvh] sm:max-h-[34dvh] rounded-2xl overflow-hidden border border-sky-400/40 shadow-[0_0_40px_rgba(56,189,248,0.28)] bg-[#040814] flex items-center justify-center">
                         <img
                           src="/assets/aistudio/Gemini_Generated_Image_w89zfpw89zfpw89z_ca745922.jpeg"
                           alt="ChatET — The AI Assistant"
                           referrerPolicy="no-referrer"
                           onError={() => setHeroImgError(true)}
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain"
                         />
                       </div>
                     ) : (
@@ -1894,12 +2589,15 @@ export default function App() {
                     )}
                   </div>
 
-                  <h1 className="text-2xl sm:text-4xl font-semibold font-heading text-white tracking-tight text-center mb-1.5">
+                  <h1 className="text-xl sm:text-3xl md:text-4xl font-semibold font-heading text-white tracking-tight text-center mb-1">
                     {activeCustomEt ? `Hi Eric · ${activeCustomEt.name}` : 'Hi Eric, where should we start?'}
                   </h1>
 
-                  <p className="text-xs sm:text-sm text-slate-400 text-center max-w-lg mb-6">
-                    {activeCustomEt?.tagline || 'Type anything or enter / for Open WebUI commands and playbooks.'}
+                  <p className="text-xs sm:text-sm text-slate-400 text-center max-w-lg mb-4 sm:mb-5">
+                    {activeCustomEt?.tagline ||
+                      (arenaMode
+                        ? `Arena Battle Ready: ${getArenaModelOption(arenaModelA).shortLabel} vs ${getArenaModelOption(arenaModelB).shortLabel}`
+                        : 'Chat, compare models side-by-side, or generate high-res images & video right here.')}
                   </p>
 
                   {/* Centered Gemini Composer + Slash Command Palette */}
@@ -1950,7 +2648,68 @@ export default function App() {
                       disabled={isStreaming}
                     />
 
-                    <div className="relative flex flex-col rounded-3xl bg-[#081124]/95 border border-sky-500/25 focus-within:border-sky-400/75 shadow-[0_8px_32px_rgba(4,8,20,0.5)] transition-all p-3 sm:p-3.5">
+                    <div className="relative flex flex-col rounded-3xl bg-[#081124]/95 border border-sky-500/25 focus-within:border-sky-400/75 shadow-[0_8px_32px_rgba(4,8,20,0.5)] transition-all p-2.5 sm:p-3.5">
+                      {/* Segmented Composer Mode: Chat | Image | Video + Aspect Ratio */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 pb-2 mb-1.5 border-b border-sky-500/15">
+                        <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-950/90 border border-slate-800 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setComposerMode('chat')}
+                            className={`px-2.5 py-1 rounded-lg font-medium transition-colors flex items-center gap-1 ${
+                              composerMode === 'chat'
+                                ? 'bg-sky-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Chat</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setComposerMode('image')}
+                            className={`px-2.5 py-1 rounded-lg font-medium transition-colors flex items-center gap-1 ${
+                              composerMode === 'image'
+                                ? 'bg-sky-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            <ImageIcon className="w-3 h-3" />
+                            <span>Image HD</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setComposerMode('video')}
+                            className={`px-2.5 py-1 rounded-lg font-medium transition-colors flex items-center gap-1 ${
+                              composerMode === 'video'
+                                ? 'bg-sky-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            <Film className="w-3 h-3" />
+                            <span>Video</span>
+                          </button>
+                        </div>
+
+                        {composerMode !== 'chat' && (
+                          <div className="flex items-center gap-1 text-[10px] font-mono">
+                            {(['16:9', '1:1', '4:3', '9:16'] as const).map((r) => (
+                              <button
+                                key={r}
+                                type="button"
+                                onClick={() => setChatAspectRatio(r)}
+                                className={`px-2 py-1 rounded-lg border transition-colors ${
+                                  chatAspectRatio === r
+                                    ? 'bg-sky-950 text-sky-300 border-sky-500/50'
+                                    : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                                }`}
+                              >
+                                {r}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
                       <textarea
                         ref={textareaRef}
                         value={input}
@@ -1960,9 +2719,13 @@ export default function App() {
                         }}
                         onKeyDown={handleKeyDown}
                         placeholder={
-                          activeCustomEt
+                          composerMode === 'image'
+                            ? 'Describe a high-resolution image to render right here (or attach a photo to edit)...'
+                            : composerMode === 'video'
+                            ? 'Describe a 3-beat video scene to animate right in chat...'
+                            : activeCustomEt
                             ? `Ask ${activeCustomEt.name}... (or type / for commands)`
-                            : 'Ask ChatET anything... (type / for playbooks & valves)'
+                            : 'Ask ChatET anything, or say "generate an image of..." (type / for commands)'
                         }
                         rows={2}
                         className="w-full bg-transparent text-slate-100 text-sm sm:text-base px-2 py-1 focus:outline-none placeholder:text-slate-500 resize-none max-h-44"
@@ -2149,8 +2912,14 @@ export default function App() {
             ) : (
               /* Active Conversation Feed + Docked Bottom Composer */
               <>
-                <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 space-y-4">
-                  <div className="max-w-3xl mx-auto space-y-4">
+                <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4">
+                  <div
+                    className={`${
+                      activeThread.messages.some((m) => m.arenaComparison?.active)
+                        ? 'max-w-5xl'
+                        : 'max-w-3xl'
+                    } mx-auto space-y-4`}
+                  >
                     {activeThread.messages.map((msg) => (
                       <ChatMessage
                         key={msg.id}
@@ -2166,6 +2935,20 @@ export default function App() {
                         onRateMessage={handleRateMessage}
                         onForkFromMessage={handleForkFromMessage}
                         onOpenArtifact={(art) => setActiveArtifact(art)}
+                        onVerifyMessage={handleVerifyMessage}
+                        onCompareMessage={handleCompareMessage}
+                        onArenaVote={handleArenaVote}
+                        onArenaSynthesize={handleArenaSynthesize}
+                        onAnimateImageInChat={handleAnimateImageInChat}
+                        onSendToVoiceStudio={(script) => {
+                          setVoiceScriptSeed(script);
+                          setIsVoiceModalOpen(true);
+                        }}
+                        onOpenVideoStudioWithFrame={(vPrompt, frameUrl) => {
+                          setVideoReferenceImage(frameUrl || null);
+                          setVideoStudioPrompt(vPrompt);
+                          setVideoStudioOpen(true);
+                        }}
                         showTreeControls={valves.showTreeControls}
                         autoArtifacts={valves.autoArtifacts}
                         isBusyStreaming={isStreaming}
@@ -2176,8 +2959,14 @@ export default function App() {
                 </div>
 
                 {/* Docked Composer */}
-                <div className="px-4 sm:px-6 pb-4 pt-2 flex-shrink-0">
-                  <div className="max-w-3xl mx-auto relative">
+                <div className="px-3 sm:px-6 pb-3 sm:pb-4 pt-2 flex-shrink-0">
+                  <div
+                    className={`${
+                      activeThread.messages.some((m) => m.arenaComparison?.active)
+                        ? 'max-w-5xl'
+                        : 'max-w-3xl'
+                    } mx-auto relative`}
+                  >
                     {slashCommands.length > 0 && (
                       <div className="absolute left-0 right-0 bottom-full mb-2 rounded-2xl bg-[#0a1326] border border-sky-500/30 shadow-[0_12px_36px_rgba(0,0,0,0.65)] overflow-hidden z-40">
                         <div className="px-3.5 py-1.5 border-b border-sky-500/15 text-[10px] font-semibold uppercase tracking-wider text-sky-400 flex items-center justify-between">
@@ -2224,7 +3013,67 @@ export default function App() {
                       disabled={isStreaming}
                     />
 
-                    <div className="relative flex flex-col rounded-3xl bg-[#081124]/95 border border-sky-500/25 focus-within:border-sky-400/75 transition-all p-2.5 sm:p-3">
+                    <div className="relative flex flex-col rounded-3xl bg-[#081124]/95 border border-sky-500/25 focus-within:border-sky-400/75 transition-all p-2 sm:p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 pb-1.5 mb-1 border-b border-sky-500/10">
+                        <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-950/90 border border-slate-800 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setComposerMode('chat')}
+                            className={`px-2 py-0.5 rounded-lg font-medium transition-colors flex items-center gap-1 ${
+                              composerMode === 'chat'
+                                ? 'bg-sky-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Chat</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setComposerMode('image')}
+                            className={`px-2 py-0.5 rounded-lg font-medium transition-colors flex items-center gap-1 ${
+                              composerMode === 'image'
+                                ? 'bg-sky-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            <ImageIcon className="w-3 h-3" />
+                            <span>Image HD</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setComposerMode('video')}
+                            className={`px-2 py-0.5 rounded-lg font-medium transition-colors flex items-center gap-1 ${
+                              composerMode === 'video'
+                                ? 'bg-sky-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            <Film className="w-3 h-3" />
+                            <span>Video</span>
+                          </button>
+                        </div>
+
+                        {composerMode !== 'chat' && (
+                          <div className="flex items-center gap-1 text-[10px] font-mono">
+                            {(['16:9', '1:1', '4:3', '9:16'] as const).map((r) => (
+                              <button
+                                key={r}
+                                type="button"
+                                onClick={() => setChatAspectRatio(r)}
+                                className={`px-1.5 py-0.5 rounded border transition-colors ${
+                                  chatAspectRatio === r
+                                    ? 'bg-sky-950 text-sky-300 border-sky-500/50'
+                                    : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                                }`}
+                              >
+                                {r}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
                       <textarea
                         ref={textareaRef}
                         value={input}
@@ -2234,9 +3083,13 @@ export default function App() {
                         }}
                         onKeyDown={handleKeyDown}
                         placeholder={
-                          activeCustomEt
+                          composerMode === 'image'
+                            ? 'Describe a high-resolution image to render in chat...'
+                            : composerMode === 'video'
+                            ? 'Describe a storyboard video scene to animate in chat...'
+                            : activeCustomEt
                             ? `Message ${activeCustomEt.name}... (type / for commands)`
-                            : 'Ask ChatET anything... (type / for playbooks & valves)'
+                            : 'Ask ChatET anything, or generate images & video right here...'
                         }
                         rows={1}
                         className="w-full bg-transparent text-slate-100 text-sm px-2.5 py-1 focus:outline-none placeholder:text-slate-500 resize-none max-h-44"

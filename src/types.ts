@@ -13,6 +13,69 @@ export interface GroundingSource {
   uri: string;
 }
 
+export type ArenaModelId =
+  | 'auto'
+  | 'flash-lite'
+  | 'hydrogen-balanced'
+  | 'hydrogen-deep'
+  | 'hydrogen-verified';
+
+export interface ArenaModelOption {
+  id: ArenaModelId;
+  label: string;
+  shortLabel: string;
+  engineName: string;
+  speedTag: string;
+  description: string;
+}
+
+export interface ClaimAuditResult {
+  confidenceLevel: 'High' | 'Moderate' | 'Needs Verification';
+  summary: string;
+  verifiedClaims: string[];
+  assumptionsOrGaps: string[];
+  checkedAt: number;
+}
+
+export interface ArenaBranchItem {
+  modelId: ArenaModelId;
+  modelLabel: string;
+  modelUsed?: string;
+  content: string;
+  isStreaming?: boolean;
+  latencyMs?: number;
+  sources?: GroundingSource[];
+  error?: string;
+}
+
+export interface GeneratedImageAsset {
+  id: string;
+  url: string;
+  fallbackUrl?: string;
+  prompt: string;
+  width: number;
+  height: number;
+  model: string;
+  seed: number;
+}
+
+export interface GeneratedVideoFrame {
+  url: string;
+  fallbackUrl?: string;
+  caption: string;
+}
+
+export interface GeneratedVideoSpec {
+  title: string;
+  duration: number;
+  aspectRatio: '16:9' | '9:16' | '1:1';
+  cameraMotion: string;
+  engine: string;
+  frames: GeneratedVideoFrame[];
+  voiceoverScript: string;
+  cliCommand: string;
+}
+
 export interface CustomET {
   id: string;
   name: string;
@@ -51,6 +114,10 @@ export interface MessageAlternative {
   rating?: 'up' | 'down' | null;
   samplingParams?: Partial<SamplingValves>;
   label?: string;
+  modelId?: ArenaModelId;
+  modelLabel?: string;
+  modelUsed?: string;
+  latencyMs?: number;
 }
 
 export interface ArtifactItem {
@@ -69,6 +136,22 @@ export interface Message {
   isStreaming?: boolean;
   attachments?: FileAttachment[];
   sources?: GroundingSource[];
+  // Arena model attribution & verification
+  modelId?: ArenaModelId;
+  modelLabel?: string;
+  modelUsed?: string;
+  latencyMs?: number;
+  claimAudit?: ClaimAuditResult;
+  arenaComparison?: {
+    active: boolean;
+    left: ArenaBranchItem;
+    right: ArenaBranchItem;
+    winner?: 'left' | 'right' | 'tie' | null;
+    synthesis?: string;
+  };
+  // In-chat high-res image & video generation
+  generatedImages?: GeneratedImageAsset[];
+  generatedVideo?: GeneratedVideoSpec;
   // LAION Open-Assistant conversation tree & RLHF preference fields
   rating?: 'up' | 'down' | null;
   alternatives?: MessageAlternative[];
@@ -88,7 +171,7 @@ export interface Thread {
   pinned?: boolean;
 }
 
-export type FocusAreaId = 
+export type FocusAreaId =
   | 'all'
   | 'gos'
   | 'ventures'
@@ -151,4 +234,3 @@ export interface ProceduralSfxPlan {
   durationSec: number;
   layers: ProceduralSfxLayer[];
 }
-

@@ -4,6 +4,7 @@ import {
   Copy,
   Check,
   ShieldCheck,
+  ShieldAlert,
   User,
   CornerDownRight,
   Maximize2,
@@ -24,9 +25,13 @@ import {
   ChevronRight,
   GitFork,
   Code2,
+  Scale,
+  Sparkles,
+  Film,
 } from 'lucide-react';
-import { ArtifactItem, Message } from '../types';
+import { ArenaModelId, ArtifactItem, GeneratedImageAsset, Message } from '../types';
 import { speakWithWebSpeech, stopActiveSpeech, isWebSpeechSupported } from '../utils/audioPlayer';
+import { InlineChatVideoCard } from './InlineChatVideoCard';
 
 interface ChatMessageProps {
   message: Message;
@@ -38,10 +43,120 @@ interface ChatMessageProps {
   onRateMessage?: (messageId: string, rating: 'up' | 'down' | null) => void;
   onForkFromMessage?: (messageId: string) => void;
   onOpenArtifact?: (artifact: ArtifactItem) => void;
+  onVerifyMessage?: (messageId: string) => Promise<void>;
+  onCompareMessage?: (messageId: string, compareModelId?: ArenaModelId) => Promise<void>;
+  onArenaVote?: (messageId: string, winner: 'left' | 'right' | 'tie') => void;
+  onArenaSynthesize?: (messageId: string) => Promise<void>;
+  onAnimateImageInChat?: (imageUrl: string, prompt: string) => void;
+  onSendToVoiceStudio?: (script: string) => void;
+  onOpenVideoStudioWithFrame?: (prompt: string, imageUrl?: string) => void;
   showTreeControls?: boolean;
   autoArtifacts?: boolean;
   isBusyStreaming?: boolean;
 }
+
+const GeneratedImageAssetCard: React.FC<{
+  asset: GeneratedImageAsset;
+  onOpenLightbox: (src: string, alt: string) => void;
+  onAnimateImage?: (imageUrl: string, prompt: string) => void;
+}> = ({ asset, onOpenLightbox, onAnimateImage }) => {
+  const [imgSrc, setImgSrc] = useState(asset.url);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setImgSrc(asset.url);
+    setFailed(false);
+  }, [asset.url]);
+
+  const handleDownload = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const response = await fetch(imgSrc);
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `chatet-${asset.width}x${asset.height}-${asset.seed}.jpg`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+    } catch {
+      const a = document.createElement('a');
+      a.href = imgSrc;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
+    }
+  };
+
+  return (
+    <div className="rounded-xl overflow-hidden border border-sky-500/25 bg-[#040814] shadow-lg flex flex-col">
+      <div
+        className="relative cursor-pointer bg-[#040814] flex items-center justify-center min-h-[180px] max-h-[380px] overflow-hidden group/img"
+        onClick={() => onOpenLightbox(imgSrc, asset.prompt)}
+      >
+        {!failed ? (
+          <img
+            src={imgSrc}
+            alt={asset.prompt}
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            onError={() => {
+              if (asset.fallbackUrl && imgSrc !== asset.fallbackUrl) {
+                setImgSrc(asset.fallbackUrl);
+              } else {
+                setFailed(true);
+              }
+            }}
+            className="w-full h-full max-h-[380px] object-contain transition-transform duration-300 group-hover/img:scale-[1.01]"
+          />
+        ) : (
+          <div className="p-6 text-center text-xs text-slate-400">
+            Could not load rendered image. Try regenerating.
+          </div>
+        )}
+      </div>
+
+      <div className="px-3 py-2 bg-[#081124] border-t border-sky-500/15 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="text-slate-400 font-mono truncate">
+          {asset.width}×{asset.height} · {asset.model}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onOpenLightbox(imgSrc, asset.prompt)}
+            className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 flex items-center gap-1 transition-colors"
+            title="Inspect full resolution"
+          >
+            <Maximize2 className="w-3 h-3 text-sky-400" />
+            <span>Full Res</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 flex items-center gap-1 transition-colors"
+            title="Download image"
+          >
+            <Download className="w-3 h-3 text-cyan-400" />
+            <span>Save</span>
+          </button>
+          {onAnimateImage && (
+            <button
+              type="button"
+              onClick={() => onAnimateImage(imgSrc, asset.prompt)}
+              className="px-2 py-1 rounded-lg bg-sky-950 hover:bg-sky-900 border border-sky-500/40 text-sky-300 flex items-center gap-1 transition-colors"
+              title="Animate this image into a storyboard video right in chat"
+            >
+              <Film className="w-3 h-3" />
+              <span>Animate</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const ChatMessage: React.FC<ChatMessageProps> = ({
   message,
@@ -52,6 +167,13 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
   onRateMessage,
   onForkFromMessage,
   onOpenArtifact,
+  onVerifyMessage,
+  onCompareMessage,
+  onArenaVote,
+  onArenaSynthesize,
+  onAnimateImageInChat,
+  onSendToVoiceStudio,
+  onOpenVideoStudioWithFrame,
   showTreeControls = true,
   autoArtifacts = true,
   isBusyStreaming = false,
@@ -60,6 +182,9 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [activeLightboxImg, setActiveLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [isComparing, setIsComparing] = useState(false);
+  const [isSynthesizing, setIsSynthesizing] = useState(false);
   const isSpeakingRef = useRef(false);
   const isModel = message.role === 'model';
 
@@ -161,7 +286,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
-  // Custom Image Renderer for Markdown with zoom, download, and lightbox capabilities
+  // Custom Image Renderer for Markdown with uncropped object-contain, zoom, download, and lightbox capabilities
   const renderMarkdownImage = (props: React.ImgHTMLAttributes<HTMLImageElement>) => {
     const { src, alt } = props;
     if (!src) return null;
@@ -180,7 +305,6 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
         document.body.removeChild(a);
         window.URL.revokeObjectURL(url);
       } catch {
-        // Fallback link click
         const a = document.createElement('a');
         a.href = src;
         a.target = '_blank';
@@ -190,15 +314,16 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
     };
 
     return (
-      <div className="my-4 group/img relative rounded-xl overflow-hidden border border-slate-700 bg-black shadow-xl">
+      <div className="my-4 group/img relative rounded-xl overflow-hidden border border-slate-700 bg-[#040814] shadow-xl">
         <div
-          className="relative cursor-pointer max-h-[480px] overflow-hidden flex items-center justify-center bg-slate-950"
+          className="relative cursor-pointer max-h-[480px] overflow-hidden flex items-center justify-center bg-[#040814]"
           onClick={() => setActiveLightboxImg({ src, alt })}
         >
           <img
             src={src}
             alt={alt || 'Visual render'}
-            className="w-full h-auto object-cover max-h-[480px] transition-transform duration-300 group-hover/img:scale-[1.01]"
+            referrerPolicy="no-referrer"
+            className="w-full h-auto object-contain max-h-[480px] transition-transform duration-300 group-hover/img:scale-[1.01]"
             loading="lazy"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-0 group-hover/img:opacity-100 transition-opacity flex items-end justify-between p-3">
@@ -242,6 +367,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
   const activeBranchIdx = message.activeAltIndex ?? (branches.length > 0 ? branches.length - 1 : 0);
   const currentBranch = branches.length > 0 ? branches[activeBranchIdx] : undefined;
   const activeRating = currentBranch ? currentBranch.rating ?? message.rating : message.rating;
+  const displayModelLabel = currentBranch?.modelLabel || message.modelLabel;
+  const displayLatencyMs = currentBranch?.latencyMs ?? message.latencyMs;
 
   const renderMarkdownPre = (preProps: React.HTMLAttributes<HTMLPreElement>) => {
     const child = React.Children.toArray(preProps.children)[0] as React.ReactElement<any> | undefined;
@@ -307,6 +434,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
     );
   };
 
+  const hasArenaComparison = Boolean(message.arenaComparison?.active);
+
   return (
     <>
       <div
@@ -315,16 +444,26 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
         }`}
       >
         {/* Sender Header */}
-        <div className={`flex items-center gap-2 mb-1.5 px-1 text-xs ${isModel ? 'flex-row' : 'flex-row-reverse'}`}>
+        <div className={`flex items-center gap-2 mb-1.5 px-1 text-xs flex-wrap ${isModel ? 'flex-row' : 'flex-row-reverse'}`}>
           {isModel ? (
             <div className="flex items-center gap-2">
               <img
                 src="/assets/aistudio/Gemini_Generated_Image_w89zfpw89zfpw89z_ca745922.jpeg"
                 alt="ChatET"
                 referrerPolicy="no-referrer"
-                className="w-5 h-5 rounded-full object-cover border border-sky-400/60"
+                className="w-6 h-6 rounded-full object-cover object-[center_28%] bg-[#040814] border border-sky-400/60"
               />
               <span className="font-semibold text-slate-200 tracking-wide">ChatET</span>
+              {displayModelLabel && !hasArenaComparison && (
+                <span className="text-[11px] font-mono text-sky-400/90">
+                  · {displayModelLabel}
+                </span>
+              )}
+              {typeof displayLatencyMs === 'number' && !message.isStreaming && !hasArenaComparison && (
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  · {(displayLatencyMs / 1000).toFixed(1)}s
+                </span>
+              )}
             </div>
           ) : (
             <div className="flex items-center gap-2">
@@ -336,7 +475,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
           )}
           <span className="text-[10px] text-slate-400 font-mono tabular-nums">{formattedTime}</span>
 
-          {isModel && !message.isStreaming && isWebSpeechSupported() && (
+          {isModel && !message.isStreaming && cleanedContent && isWebSpeechSupported() && (
             <button
               type="button"
               onClick={handleToggleSpeak}
@@ -364,10 +503,12 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
 
         {/* Message Bubble Container */}
         <div
-          className={`relative max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3.5 text-sm leading-relaxed ${
-            isModel
-              ? 'bg-[#081124]/95 text-slate-100 border border-sky-500/20 shadow-[0_4px_24px_rgba(4,8,20,0.45)]'
-              : 'bg-gradient-to-r from-sky-950/75 to-[#0a152e] text-slate-100 border border-sky-400/30'
+          className={`relative rounded-2xl px-3.5 sm:px-4 py-3 sm:py-3.5 text-sm leading-relaxed ${
+            hasArenaComparison
+              ? 'w-full bg-[#081124]/95 text-slate-100 border border-sky-500/25 shadow-[0_4px_24px_rgba(4,8,20,0.45)]'
+              : isModel
+              ? 'w-full sm:w-auto max-w-full sm:max-w-[92%] bg-[#081124]/95 text-slate-100 border border-sky-500/20 shadow-[0_4px_24px_rgba(4,8,20,0.45)]'
+              : 'max-w-[92%] sm:max-w-[82%] bg-gradient-to-r from-sky-950/75 to-[#0a152e] text-slate-100 border border-sky-400/30'
           }`}
         >
           {/* User Attachments Display */}
@@ -382,7 +523,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                     <img
                       src={att.previewUrl}
                       alt={att.name}
-                      className="w-7 h-7 rounded object-cover border border-slate-700"
+                      className="w-8 h-8 rounded object-contain bg-black border border-slate-700"
                     />
                   ) : att.type === 'application/pdf' ? (
                     <div className="p-1 rounded bg-rose-950/60 text-rose-400">
@@ -402,19 +543,252 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
             </div>
           )}
 
-          {/* Markdown rendered output */}
-          {isModel ? (
-            <div className="prose prose-invert prose-sm max-w-none space-y-2.5 text-slate-200 text-sm leading-relaxed prose-headings:font-heading prose-headings:text-slate-100 prose-headings:font-bold prose-p:my-1.5 prose-ul:my-1.5 prose-li:my-0.5 prose-strong:text-cyan-200 prose-code:text-cyan-300 prose-code:bg-slate-950 prose-code:px-1.5 prose-code:py-0.5 prose-code:rounded prose-code:border prose-code:border-slate-800">
-              <Markdown
-                components={{
-                  img: renderMarkdownImage,
-                  pre: renderMarkdownPre,
-                }}
-              >
-                {cleanedContent}
-              </Markdown>
-              {message.isStreaming && (
-                <span className="inline-block w-2 h-4 ml-1 bg-cyan-400 animate-pulse align-middle" />
+          {/* Arena Side-by-Side Comparison View */}
+          {isModel && message.arenaComparison?.active ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {(['left', 'right'] as const).map((side) => {
+                  const branch = message.arenaComparison![side];
+                  const isWinner = message.arenaComparison?.winner === side;
+                  return (
+                    <div
+                      key={side}
+                      className={`rounded-xl border p-3.5 flex flex-col justify-between transition-colors ${
+                        isWinner
+                          ? 'bg-sky-950/40 border-sky-400/70'
+                          : 'bg-[#040814]/80 border-slate-800'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800/80">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${
+                                side === 'left'
+                                  ? 'bg-sky-950 text-sky-300'
+                                  : 'bg-cyan-950 text-cyan-300'
+                              }`}
+                            >
+                              {side === 'left' ? 'MODEL A' : 'MODEL B'}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-100 truncate">
+                              {branch.modelLabel}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
+                            {branch.isStreaming
+                              ? 'Streaming...'
+                              : typeof branch.latencyMs === 'number'
+                              ? `${(branch.latencyMs / 1000).toFixed(1)}s`
+                              : ''}
+                          </div>
+                        </div>
+
+                        <div className="prose prose-invert prose-sm max-w-none text-slate-200 text-sm leading-relaxed prose-p:my-1.5 prose-strong:text-cyan-200 prose-code:text-cyan-300">
+                          <Markdown
+                            components={{
+                              img: renderMarkdownImage,
+                              pre: renderMarkdownPre,
+                            }}
+                          >
+                            {branch.content || (branch.isStreaming ? '' : branch.error || '')}
+                          </Markdown>
+                          {branch.isStreaming && (
+                            <span className="inline-block w-2 h-4 ml-1 bg-cyan-400 animate-pulse align-middle" />
+                          )}
+                        </div>
+                      </div>
+
+                      {branch.sources && branch.sources.length > 0 && (
+                        <div className="mt-3 pt-2 border-t border-slate-800/70 text-[11px] text-emerald-400 font-mono">
+                          {branch.sources.length} Verified Web Sources
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Arena Vote & Synthesize Controls */}
+              {!message.arenaComparison.left.isStreaming && !message.arenaComparison.right.isStreaming && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-xs">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] text-slate-400 font-mono mr-1">Arena Vote:</span>
+                    {onArenaVote && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onArenaVote(message.id, 'left')}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                            message.arenaComparison.winner === 'left'
+                              ? 'bg-sky-600 text-white border-sky-400'
+                              : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          A is Better
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onArenaVote(message.id, 'tie')}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                            message.arenaComparison.winner === 'tie'
+                              ? 'bg-sky-600 text-white border-sky-400'
+                              : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          Tie
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onArenaVote(message.id, 'right')}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                            message.arenaComparison.winner === 'right'
+                              ? 'bg-sky-600 text-white border-sky-400'
+                              : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          B is Better
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {onArenaSynthesize && (
+                    <button
+                      type="button"
+                      disabled={isSynthesizing}
+                      onClick={async () => {
+                        setIsSynthesizing(true);
+                        try {
+                          await onArenaSynthesize(message.id);
+                        } finally {
+                          setIsSynthesizing(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-sky-600 to-cyan-500 hover:from-sky-500 hover:to-cyan-400 text-white font-semibold text-[11px] flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Sparkles className={`w-3.5 h-3.5 ${isSynthesizing ? 'animate-spin' : ''}`} />
+                      <span>{isSynthesizing ? 'Synthesizing...' : 'Synthesize Best Answer (MoA)'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Mixture-of-Agents Synthesized Verdict */}
+              {message.arenaComparison.synthesis && (
+                <div className="p-3.5 rounded-xl bg-sky-950/35 border border-sky-400/40 space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-sky-300">
+                    <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Mixture-of-Agents Synthesis</span>
+                  </div>
+                  <div className="prose prose-invert prose-sm max-w-none text-slate-100 leading-relaxed">
+                    <Markdown components={{ img: renderMarkdownImage, pre: renderMarkdownPre }}>
+                      {message.arenaComparison.synthesis}
+                    </Markdown>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : isModel ? (
+            /* Standard Single-Model Markdown Output + In-Chat Media */
+            <div className="space-y-3">
+              {(cleanedContent || message.isStreaming) && (
+                <div className="prose prose-invert prose-sm max-w-none space-y-2.5 text-slate-200 text-sm leading-relaxed prose-headings:font-heading prose-headings:text-slate-100 prose-headings:font-bold prose-p:my-1.5 prose-ul:my-1.5 prose-li:my-0.5 prose-strong:text-cyan-200 prose-code:text-cyan-300 prose-code:bg-slate-950 prose-code:px-1.5 prose-code:py-0.5 prose-code:rounded prose-code:border prose-code:border-slate-800">
+                  <Markdown
+                    components={{
+                      img: renderMarkdownImage,
+                      pre: renderMarkdownPre,
+                    }}
+                  >
+                    {cleanedContent}
+                  </Markdown>
+                  {message.isStreaming && (
+                    <span className="inline-block w-2 h-4 ml-1 bg-cyan-400 animate-pulse align-middle" />
+                  )}
+                </div>
+              )}
+
+              {/* High-Resolution In-Chat Image Grid */}
+              {message.generatedImages && message.generatedImages.length > 0 && (
+                <div
+                  className={`grid gap-3 pt-1 ${
+                    message.generatedImages.length === 1
+                      ? 'grid-cols-1'
+                      : 'grid-cols-1 sm:grid-cols-2'
+                  }`}
+                >
+                  {message.generatedImages.map((img) => (
+                    <GeneratedImageAssetCard
+                      key={img.id}
+                      asset={img}
+                      onOpenLightbox={(src, alt) => setActiveLightboxImg({ src, alt })}
+                      onAnimateImage={onAnimateImageInChat}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {/* In-Chat Animated Storyboard Video Player */}
+              {message.generatedVideo && (
+                <InlineChatVideoCard
+                  videoSpec={message.generatedVideo}
+                  onSendToVoiceStudio={onSendToVoiceStudio}
+                  onOpenVideoStudio={onOpenVideoStudioWithFrame}
+                />
+              )}
+
+              {/* Claim & Fact Verification Audit Panel */}
+              {message.claimAudit && (
+                <div className="mt-3 p-3 rounded-xl bg-[#040814]/90 border border-sky-500/25 space-y-2 not-prose text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      {message.claimAudit.confidenceLevel === 'High' ? (
+                        <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <ShieldAlert className="w-4 h-4 text-amber-400" />
+                      )}
+                      <span
+                        className={
+                          message.claimAudit.confidenceLevel === 'High'
+                            ? 'text-emerald-300'
+                            : message.claimAudit.confidenceLevel === 'Moderate'
+                            ? 'text-sky-300'
+                            : 'text-amber-300'
+                        }
+                      >
+                        Confidence Audit: {message.claimAudit.confidenceLevel}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      Self-Verification Check
+                    </span>
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">{message.claimAudit.summary}</p>
+                  {message.claimAudit.verifiedClaims.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-400">
+                        Verified / Directly Supported
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5 text-slate-300">
+                        {message.claimAudit.verifiedClaims.map((c, idx) => (
+                          <li key={idx}>{c}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {message.claimAudit.assumptionsOrGaps.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-amber-400">
+                        Assumptions / Confirm Before Acting
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5 text-slate-400">
+                        {message.claimAudit.assumptionsOrGaps.map((g, idx) => (
+                          <li key={idx}>{g}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
               )}
 
               {/* Google Search Grounding Sources */}
@@ -465,10 +839,10 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
             </div>
           )}
 
-          {/* Open-Assistant Tree Controls, RLHF Feedback & Open WebUI Actions */}
+          {/* Bottom Controls: Verification, Arena Compare, Open-Assistant Tree Controls & Audio */}
           {isModel && !message.isStreaming && (
-            <div className="mt-3 pt-2.5 border-t border-sky-500/15 flex items-center justify-between gap-3 text-xs text-slate-400 flex-wrap">
-              <div className="flex items-center gap-2 text-xs text-slate-400">
+            <div className="mt-3 pt-2.5 border-t border-sky-500/15 flex items-center justify-between gap-2 text-xs text-slate-400 flex-wrap">
+              <div className="flex items-center gap-2 text-xs text-slate-400 flex-wrap">
                 <span className="inline-flex items-center gap-1 text-[11px] text-sky-400/90 font-mono">
                   <ShieldCheck className="w-3.5 h-3.5 text-sky-400" />
                   7 Rules
@@ -512,16 +886,64 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="text-[11px] text-emerald-400 font-mono">
-                      Search Grounded
+                      Web Grounded
                     </span>
                   </>
                 )}
               </div>
 
               <div className="flex items-center gap-1 flex-wrap">
+                {/* Confidence / Fact Verification Audit */}
+                {onVerifyMessage && cleanedContent && !hasArenaComparison && (
+                  <button
+                    type="button"
+                    disabled={isVerifying || isBusyStreaming}
+                    onClick={async () => {
+                      setIsVerifying(true);
+                      try {
+                        await onVerifyMessage(message.id);
+                      } finally {
+                        setIsVerifying(false);
+                      }
+                    }}
+                    className={`p-1 px-2 rounded transition-colors flex items-center gap-1 text-[11px] disabled:opacity-40 ${
+                      message.claimAudit
+                        ? 'text-emerald-300 bg-emerald-950/40'
+                        : 'hover:bg-slate-800 hover:text-emerald-300'
+                    }`}
+                    title="Verify factual claims, sources, and confidence"
+                  >
+                    <ShieldCheck className={`w-3.5 h-3.5 ${isVerifying ? 'animate-spin' : ''}`} />
+                    <span className="text-[10px]">
+                      {isVerifying ? 'Auditing...' : message.claimAudit ? 'Re-Verify' : 'Verify'}
+                    </span>
+                  </button>
+                )}
+
+                {/* Arena Compare Second Opinion */}
+                {onCompareMessage && cleanedContent && !hasArenaComparison && !message.generatedImages && !message.generatedVideo && (
+                  <button
+                    type="button"
+                    disabled={isComparing || isBusyStreaming}
+                    onClick={async () => {
+                      setIsComparing(true);
+                      try {
+                        await onCompareMessage(message.id);
+                      } finally {
+                        setIsComparing(false);
+                      }
+                    }}
+                    className="p-1 px-2 rounded hover:bg-slate-800 hover:text-sky-300 transition-colors flex items-center gap-1 text-[11px] disabled:opacity-40"
+                    title="Run a second Arena model side-by-side for comparison"
+                  >
+                    <Scale className={`w-3.5 h-3.5 ${isComparing ? 'animate-spin' : ''}`} />
+                    <span className="text-[10px]">{isComparing ? 'Comparing...' : 'Compare'}</span>
+                  </button>
+                )}
+
                 {/* RLHF Thumbs Up / Down (Open-Assistant) */}
                 {showTreeControls && onRateMessage && (
-                  <div className="inline-flex items-center gap-0.5 mr-1">
+                  <div className="inline-flex items-center gap-0.5 mr-0.5">
                     <button
                       type="button"
                       onClick={() =>
@@ -553,8 +975,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                   </div>
                 )}
 
-                {/* Regenerate Alternative Branch (Open-Assistant Tree) */}
-                {showTreeControls && onRegenerate && (
+                {/* Regenerate Alternative Branch */}
+                {showTreeControls && onRegenerate && !hasArenaComparison && (
                   <button
                     type="button"
                     disabled={isBusyStreaming}
@@ -567,7 +989,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                   </button>
                 )}
 
-                {/* Fork Thread From Message (Open-Assistant Tree) */}
+                {/* Fork Thread From Message */}
                 {showTreeControls && onForkFromMessage && (
                   <button
                     type="button"
@@ -581,7 +1003,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                   </button>
                 )}
 
-                {isWebSpeechSupported() && (
+                {isWebSpeechSupported() && cleanedContent && (
                   <div className="inline-flex items-center gap-1">
                     <button
                       type="button"
@@ -655,7 +1077,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                 {onClarify && (
                   <button
                     type="button"
-                    onClick={() => onClarify("Could you drill deeper into the specific tradeoffs and missing variables here?")}
+                    onClick={() => onClarify('Could you drill deeper into the specific tradeoffs and missing variables here?')}
                     className="p-1 px-1.5 rounded hover:bg-slate-800 hover:text-sky-300 transition-colors flex items-center gap-1 text-[11px]"
                     title="Prompt follow-up depth"
                   >
@@ -685,6 +1107,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
             <img
               src={activeLightboxImg.src}
               alt={activeLightboxImg.alt || 'Full size'}
+              referrerPolicy="no-referrer"
               className="max-w-full max-h-[85vh] object-contain rounded-xl border border-slate-700 shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             />

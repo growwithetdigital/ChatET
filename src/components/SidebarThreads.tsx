@@ -146,7 +146,7 @@ export const SidebarThreads: React.FC<SidebarThreadsProps> = ({
                 src="/assets/aistudio/Gemini_Generated_Image_w89zfpw89zfpw89z_ca745922.jpeg"
                 alt="ChatET — The AI Assistant"
                 referrerPolicy="no-referrer"
-                className="w-9 h-9 rounded-xl object-cover border border-sky-400/50 shadow-sm shrink-0"
+                className="w-9 h-12 rounded-lg object-contain bg-[#040814] border border-sky-400/40 shadow-sm shrink-0"
               />
               <div className="leading-tight">
                 <div className="font-heading font-extrabold text-base tracking-tight text-slate-100">
