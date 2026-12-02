@@ -32,6 +32,7 @@ import {
 import { ArenaModelId, ArtifactItem, GeneratedImageAsset, Message } from '../types';
 import { speakWithWebSpeech, stopActiveSpeech, isWebSpeechSupported } from '../utils/audioPlayer';
 import { InlineChatVideoCard } from './InlineChatVideoCard';
+import { renderImageViaBrowserDiffusion } from '../utils/clientImageRenderer';
 
 interface ChatMessageProps {
   message: Message;
@@ -62,11 +63,52 @@ const GeneratedImageAssetCard: React.FC<{
 }> = ({ asset, onOpenLightbox, onAnimateImage }) => {
   const [imgSrc, setImgSrc] = useState(asset.url);
   const [failed, setFailed] = useState(false);
+  const [isRecovering, setIsRecovering] = useState(false);
+  const attemptedBrowserRecoveryRef = useRef(false);
 
   useEffect(() => {
     setImgSrc(asset.url);
     setFailed(false);
+    setIsRecovering(false);
+    attemptedBrowserRecoveryRef.current = false;
   }, [asset.url]);
+
+  const recoverViaBrowser = async () => {
+    if (isRecovering) return;
+    setIsRecovering(true);
+    setFailed(false);
+    try {
+      const recovered = await renderImageViaBrowserDiffusion({
+        prompt: asset.prompt,
+        width: asset.width || 1280,
+        height: asset.height || 720,
+        seed: asset.seed,
+      });
+      if (recovered?.url) {
+        setImgSrc(recovered.url);
+        setFailed(false);
+      } else {
+        setFailed(true);
+      }
+    } catch {
+      setFailed(true);
+    } finally {
+      setIsRecovering(false);
+    }
+  };
+
+  const handleImageError = () => {
+    if (asset.fallbackUrl && imgSrc !== asset.fallbackUrl && !attemptedBrowserRecoveryRef.current) {
+      setImgSrc(asset.fallbackUrl);
+      return;
+    }
+    if (!attemptedBrowserRecoveryRef.current) {
+      attemptedBrowserRecoveryRef.current = true;
+      recoverViaBrowser();
+      return;
+    }
+    setFailed(true);
+  };
 
   const handleDownload = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -94,26 +136,36 @@ const GeneratedImageAssetCard: React.FC<{
     <div className="rounded-xl overflow-hidden border border-sky-500/25 bg-[#040814] shadow-lg flex flex-col">
       <div
         className="relative cursor-pointer bg-[#040814] flex items-center justify-center min-h-[180px] max-h-[380px] overflow-hidden group/img"
-        onClick={() => onOpenLightbox(imgSrc, asset.prompt)}
+        onClick={() => !failed && !isRecovering && onOpenLightbox(imgSrc, asset.prompt)}
       >
-        {!failed ? (
+        {isRecovering ? (
+          <div className="p-8 flex flex-col items-center justify-center gap-2 text-xs text-sky-300">
+            <RefreshCw className="w-5 h-5 animate-spin text-sky-400" />
+            <span>Rendering image via backup engine...</span>
+          </div>
+        ) : !failed ? (
           <img
             src={imgSrc}
             alt={asset.prompt}
             referrerPolicy="no-referrer"
             loading="lazy"
-            onError={() => {
-              if (asset.fallbackUrl && imgSrc !== asset.fallbackUrl) {
-                setImgSrc(asset.fallbackUrl);
-              } else {
-                setFailed(true);
-              }
-            }}
+            onError={handleImageError}
             className="w-full h-full max-h-[380px] object-contain transition-transform duration-300 group-hover/img:scale-[1.01]"
           />
         ) : (
-          <div className="p-6 text-center text-xs text-slate-400">
-            Could not load rendered image. Try regenerating.
+          <div className="p-6 text-center text-xs text-slate-400 flex flex-col items-center gap-2.5">
+            <span>Image render timed out on external engine.</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                recoverViaBrowser();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-sky-950 hover:bg-sky-900 border border-sky-500/40 text-sky-300 flex items-center gap-1.5 transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry Render</span>
+            </button>
           </div>
         )}
       </div>

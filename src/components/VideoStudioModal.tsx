@@ -16,6 +16,7 @@ import {
   Mic,
   Image as ImageIcon,
 } from 'lucide-react';
+import { resolveImageWithFallback } from '../utils/clientImageRenderer';
 
 interface VideoStudioModalProps {
   isOpen: boolean;
@@ -292,9 +293,18 @@ export const VideoStudioModal: React.FC<VideoStudioModalProps> = ({
         previewUrl = referenceImageUrl;
       } else {
         const fullMotionPrompt = `${prompt.trim()}, dynamic camera motion: ${selectedMotionObj.label}, rendered in ${frameworkModel}, cinematic lighting, avoid: ${negativePrompt}`;
-        previewUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(fullMotionPrompt)}?width=${
+        const serverProxyUrl = `/api/image/proxy?prompt=${encodeURIComponent(fullMotionPrompt)}&width=${
           dimensions.width
-        }&height=${dimensions.height}&model=flux&nologo=true&seed=${seed}`;
+        }&height=${dimensions.height}&model=flux&seed=${seed}`;
+        const resolved = await resolveImageWithFallback({
+          serverUrl: serverProxyUrl,
+          prompt: fullMotionPrompt,
+          width: dimensions.width,
+          height: dimensions.height,
+          seed,
+          model: 'flux',
+        });
+        previewUrl = resolved?.url || serverProxyUrl;
       }
 
       const spec = {
@@ -316,14 +326,6 @@ export const VideoStudioModal: React.FC<VideoStudioModalProps> = ({
           '\\"'
         )}" --camera_motion "${cameraMotion}" --height ${dimensions.height} --width ${dimensions.width} --num_frames ${totalFrames} --fps ${fps} --seed ${seed}`,
       };
-
-      await new Promise<void>((resolve) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.src = previewUrl;
-        img.onload = () => resolve();
-        img.onerror = () => resolve();
-      });
 
       setGeneratedVideo({ previewUrl, spec });
       setIsPlaying(true);

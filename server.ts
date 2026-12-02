@@ -1053,61 +1053,367 @@ function storeMediaAsset(buffer: Buffer, mimeType: string): string {
   return id;
 }
 
+let pollinationsCooldownUntil = 0;
+const hfSpaceCooldownUntil = new Map<string, number>();
+
+const roundTo16 = (val: number, min = 512, max = 1344): number => {
+  const clamped = Math.min(max, Math.max(min, val));
+  return Math.round(clamped / 16) * 16;
+};
+
+async function tryHfGradioSpaceImage(params: {
+  spaceKey: string;
+  endpoint: string;
+  data: any[];
+  modelLabel: string;
+  width: number;
+  height: number;
+  seed: number;
+  timeoutMs?: number;
+}): Promise<{ buffer: Buffer; mimeType: string; width: number; height: number; model: string; seed: number; directUrl: string } | null> {
+  const blockedUntil = hfSpaceCooldownUntil.get(params.spaceKey) || 0;
+  if (Date.now() < blockedUntil) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs || 15000);
+  try {
+    const submitRes = await fetch(params.endpoint, {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0" },
+      body: JSON.stringify({ data: params.data }),
+    });
+    if (!submitRes.ok) {
+      if (submitRes.status === 429) {
+        hfSpaceCooldownUntil.set(params.spaceKey, Date.now() + 60000);
+      }
+      return null;
+    }
+    const submitJson: any = await submitRes.json().catch(() => null);
+    const eventId = submitJson?.event_id;
+    if (!eventId) return null;
+
+    const sseRes = await fetch(`${params.endpoint}/${eventId}`, {
+      signal: controller.signal,
+      headers: { "User-Agent": "Mozilla/5.0" },
+    });
+    if (!sseRes.ok) return null;
+    const sseText = await sseRes.text();
+    if (/ZeroGPU quota|exceeded/i.test(sseText)) {
+      hfSpaceCooldownUntil.set(params.spaceKey, Date.now() + 90000);
+      return null;
+    }
+    const match = sseText.match(/https:\/\/[^"\s]+\.(?:webp|png|jpg|jpeg)/i);
+    if (!match) return null;
+
+    const imgRes = await fetch(match[0], { signal: controller.signal });
+    if (!imgRes.ok) return null;
+    const contentType = imgRes.headers.get("content-type") || "";
+    if (!contentType.startsWith("image/")) return null;
+    const buffer = Buffer.from(await imgRes.arrayBuffer());
+    if (buffer.length < 3000) return null;
+    return {
+      buffer,
+      mimeType: contentType.split(";")[0] || "image/webp",
+      width: params.width,
+      height: params.height,
+      model: params.modelLabel,
+      seed: params.seed,
+      directUrl: match[0],
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchHighResRenderedImage(params: {
   prompt: string;
   width: number;
   height: number;
   model?: string;
   seed?: number;
+  providerOffset?: number;
 }): Promise<{ buffer: Buffer; mimeType: string; width: number; height: number; model: string; seed: number; directUrl: string }> {
   const baseSeed = typeof params.seed === "number" ? params.seed : Math.floor(Math.random() * 999999);
   const requestedModel = params.model || "flux";
-  const attempts: Array<{ model: string; w: number; h: number }> = [
-    { model: requestedModel, w: params.width, h: params.height },
-    { model: "flux", w: Math.min(1600, params.width), h: Math.min(1600, params.height) },
-    { model: "turbo", w: Math.min(1280, params.width), h: Math.min(1280, params.height) },
-  ];
+  const cleanPrompt = params.prompt.trim().slice(0, 900);
+  const hfW = roundTo16(params.width, 512, 1344);
+  const hfH = roundTo16(params.height, 512, 1344);
+  const ratioStr =
+    hfW > hfH * 1.3 ? "16:9" : hfH > hfW * 1.3 ? "9:16" : hfW > hfH * 1.1 ? "4:3" : "1:1";
+  const isVercel = Boolean(process.env.VERCEL);
 
-  for (let i = 0; i < attempts.length; i++) {
-    const att = attempts[i];
-    const seed = baseSeed + i * 7;
-    const directUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-      params.prompt
-    )}?width=${att.w}&height=${att.h}&model=${encodeURIComponent(att.model)}&seed=${seed}&nologo=true&enhance=true`;
-
+  // Tier 1: Optional configured server keys (OpenAI / HF Token / Pollinations Token)
+  if (process.env.OPENAI_API_KEY) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 26000);
+    const timer = setTimeout(() => controller.abort(), 18000);
     try {
-      const res = await fetch(directUrl, {
+      const size =
+        ratioStr === "16:9" ? "1792x1024" : ratioStr === "9:16" ? "1024x1792" : "1024x1024";
+      const oaiRes = await fetch("https://api.openai.com/v1/images/generations", {
+        method: "POST",
         signal: controller.signal,
         headers: {
-          "User-Agent": "Mozilla/5.0 (compatible; ChatETMediaBot/2.0)",
-          Accept: "image/*,*/*;q=0.8",
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
         },
+        body: JSON.stringify({
+          model: "dall-e-3",
+          prompt: cleanPrompt,
+          n: 1,
+          size,
+          response_format: "b64_json",
+        }),
       });
-      if (!res.ok) continue;
-      const contentType = res.headers.get("content-type") || "";
-      if (!contentType.startsWith("image/")) continue;
-      const arrayBuf = await res.arrayBuffer();
-      const buffer = Buffer.from(arrayBuf);
-      if (buffer.length < 3000) continue;
-      return {
-        buffer,
-        mimeType: contentType.split(";")[0] || "image/jpeg",
-        width: att.w,
-        height: att.h,
-        model: att.model,
-        seed,
-        directUrl,
-      };
+      if (oaiRes.ok) {
+        const oaiJson: any = await oaiRes.json();
+        const b64 = oaiJson?.data?.[0]?.b64_json;
+        if (b64) {
+          const buffer = Buffer.from(b64, "base64");
+          return {
+            buffer,
+            mimeType: "image/png",
+            width: params.width,
+            height: params.height,
+            model: "dall-e-3",
+            seed: baseSeed,
+            directUrl: "",
+          };
+        }
+      }
     } catch {
-      // try next fallback tier
+      // fall through
     } finally {
       clearTimeout(timer);
     }
   }
 
-  throw new Error("High-resolution image renderer timed out or returned no image.");
+  if (process.env.HF_TOKEN) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16000);
+    try {
+      const hfRes = await fetch(
+        "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
+        {
+          method: "POST",
+          signal: controller.signal,
+          headers: {
+            Authorization: `Bearer ${process.env.HF_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ inputs: cleanPrompt }),
+        }
+      );
+      const ct = hfRes.headers.get("content-type") || "";
+      if (hfRes.ok && ct.startsWith("image/")) {
+        const buffer = Buffer.from(await hfRes.arrayBuffer());
+        if (buffer.length > 3000) {
+          return {
+            buffer,
+            mimeType: ct.split(";")[0] || "image/jpeg",
+            width: hfW,
+            height: hfH,
+            model: "hf-flux-1-schnell",
+            seed: baseSeed,
+            directUrl: "",
+          };
+        }
+      }
+    } catch {
+      // fall through
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (process.env.POLLINATIONS_API_KEY) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16000);
+    try {
+      const genUrl = `https://gen.pollinations.ai/image/${encodeURIComponent(
+        cleanPrompt
+      )}?width=${Math.min(1600, params.width)}&height=${Math.min(1600, params.height)}&model=${encodeURIComponent(
+        requestedModel
+      )}&seed=${baseSeed}&nologo=true`;
+      const pRes = await fetch(genUrl, {
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${process.env.POLLINATIONS_API_KEY}`,
+          Accept: "image/*",
+        },
+      });
+      const ct = pRes.headers.get("content-type") || "";
+      if (pRes.ok && ct.startsWith("image/")) {
+        const buffer = Buffer.from(await pRes.arrayBuffer());
+        if (buffer.length > 3000) {
+          return {
+            buffer,
+            mimeType: ct.split(";")[0] || "image/jpeg",
+            width: Math.min(1600, params.width),
+            height: Math.min(1600, params.height),
+            model: requestedModel,
+            seed: baseSeed,
+            directUrl: genUrl,
+          };
+        }
+      }
+    } catch {
+      // fall through
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Tier 2: Keyless Multi-Provider Diffusion Waterfall (rotated by providerOffset)
+  const spacePool = [
+    () =>
+      tryHfGradioSpaceImage({
+        spaceKey: "hf-flux-schnell",
+        endpoint: "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer",
+        data: [cleanPrompt, baseSeed % 2147483647, false, hfW, hfH, 4],
+        modelLabel: "flux-1-schnell",
+        width: hfW,
+        height: hfH,
+        seed: baseSeed,
+        timeoutMs: isVercel ? 12000 : 16000,
+      }),
+    () =>
+      tryHfGradioSpaceImage({
+        spaceKey: "hf-sd35-turbo",
+        endpoint: "https://stabilityai-stable-diffusion-3-5-large-turbo.hf.space/gradio_api/call/infer",
+        data: [cleanPrompt, "", baseSeed % 2147483647, false, hfW, hfH, 0, 4],
+        modelLabel: "sd3.5-large-turbo",
+        width: hfW,
+        height: hfH,
+        seed: baseSeed,
+        timeoutMs: isVercel ? 12000 : 16000,
+      }),
+    () =>
+      tryHfGradioSpaceImage({
+        spaceKey: "hf-qwen-image",
+        endpoint: "https://qwen-qwen-image.hf.space/gradio_api/call/infer",
+        data: [cleanPrompt, baseSeed % 2147483647, false, ratioStr, 4, 20, true],
+        modelLabel: "qwen-image",
+        width: hfW,
+        height: hfH,
+        seed: baseSeed,
+        timeoutMs: isVercel ? 13000 : 18000,
+      }),
+  ];
+
+  const offset = Math.abs(params.providerOffset || 0);
+  const rotatedSpaces = spacePool.map((_, i) => spacePool[(i + offset) % spacePool.length]);
+
+  for (const attemptSpace of rotatedSpaces.slice(0, isVercel ? 2 : 3)) {
+    const res = await attemptSpace();
+    if (res) return res;
+  }
+
+  // Tier 3: SubNP free diffusion gateway (flux / turbo)
+  for (const subModel of ["flux", "turbo"]) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), isVercel ? 9000 : 12000);
+    try {
+      const sRes = await fetch("https://subnp.com/api/free/generate", {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0" },
+        body: JSON.stringify({ prompt: cleanPrompt, model: subModel }),
+      });
+      if (!sRes.ok) continue;
+      const rawText = await sRes.text();
+      const events = rawText
+        .split("\n")
+        .filter((l) => l.startsWith("data:"))
+        .map((l) => {
+          try {
+            return JSON.parse(l.slice(5).trim());
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean);
+      const done = events.find((e) => e.imageUrl && (e.status === "complete" || e.success));
+      if (!done?.imageUrl) continue;
+      const imgRes = await fetch(done.imageUrl, { signal: controller.signal });
+      if (!imgRes.ok) continue;
+      const ct = imgRes.headers.get("content-type") || "";
+      if (!ct.startsWith("image/")) continue;
+      const buffer = Buffer.from(await imgRes.arrayBuffer());
+      if (buffer.length < 3000) continue;
+      return {
+        buffer,
+        mimeType: ct.split(";")[0] || "image/jpeg",
+        width: hfW,
+        height: hfH,
+        model: `subnp-${subModel}`,
+        seed: baseSeed,
+        directUrl: done.imageUrl,
+      };
+    } catch {
+      // try next subnp model
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Tier 4: Pollinations Keyless (strictly reject 402/503 placeholder JPEGs and respect cooldown)
+  if (Date.now() >= pollinationsCooldownUntil) {
+    const pollW = Math.min(1280, Math.max(512, params.width));
+    const pollH = Math.min(1280, Math.max(512, params.height));
+    const pollModels = Array.from(
+      new Set([requestedModel === "turbo" ? "turbo" : "zimage", "flux", "sana"])
+    ).slice(0, 2);
+
+    for (let i = 0; i < pollModels.length; i++) {
+      const m = pollModels[i];
+      const seed = baseSeed + i * 7;
+      const directUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+        cleanPrompt
+      )}?width=${pollW}&height=${pollH}&model=${encodeURIComponent(m)}&seed=${seed}&nologo=true`;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), isVercel ? 10000 : 15000);
+      try {
+        const res = await fetch(directUrl, {
+          signal: controller.signal,
+          headers: {
+            "User-Agent": "Mozilla/5.0 (compatible; ChatETMediaBot/2.0)",
+            Accept: "image/*,*/*;q=0.8",
+          },
+        });
+        if (!res.ok) {
+          const retryAfter = Number(res.headers.get("retry-after")) || 15;
+          if (res.status === 402 || res.status === 429 || res.status === 503) {
+            pollinationsCooldownUntil = Date.now() + Math.min(45, Math.max(5, retryAfter)) * 1000;
+            break;
+          }
+          continue;
+        }
+        const contentType = res.headers.get("content-type") || "";
+        if (!contentType.startsWith("image/")) continue;
+        const buffer = Buffer.from(await res.arrayBuffer());
+        if (buffer.length < 3000) continue;
+        return {
+          buffer,
+          mimeType: contentType.split(";")[0] || "image/jpeg",
+          width: pollW,
+          height: pollH,
+          model: m,
+          seed,
+          directUrl,
+        };
+      } catch {
+        // try next fallback tier
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  throw new Error("All server-side diffusion engines are currently rate-limited.");
 }
 
 app.get("/api/media/asset/:id", (req, res) => {
@@ -1123,8 +1429,8 @@ app.get("/api/media/asset/:id", (req, res) => {
 
 app.get("/api/image/proxy", async (req, res) => {
   const prompt = String(req.query.prompt || "").trim();
-  const width = Math.min(2048, Math.max(512, Number(req.query.width) || 1600));
-  const height = Math.min(2048, Math.max(512, Number(req.query.height) || 1066));
+  const width = Math.min(2048, Math.max(512, Number(req.query.width) || 1280));
+  const height = Math.min(2048, Math.max(512, Number(req.query.height) || 720));
   const model = String(req.query.model || "flux");
   const seed = req.query.seed ? Number(req.query.seed) : undefined;
 
@@ -1157,13 +1463,16 @@ app.get("/api/image/proxy", async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.send(rendered.buffer);
   } catch (err: any) {
-    res.status(502).json({ error: err?.message || "Image proxy unavailable" });
+    res.status(503).json({
+      error: err?.message || "Image proxy temporarily rate-limited",
+      clientRenderRequired: true,
+    });
   }
 });
 
 // Dedicated High-Res Image Generation route with server proxy URL + prompt enhancement
 app.post("/api/image/generate", async (req, res) => {
-  const { prompt, style = "editorial", width = 1600, height = 1066, model = "flux", seed } = req.body;
+  const { prompt, style = "editorial", width = 1280, height = 720, model = "flux", seed } = req.body;
   if (!prompt || typeof prompt !== "string") {
     return res.status(400).json({ error: "Missing prompt" });
   }
@@ -1203,42 +1512,44 @@ app.post("/api/chat/generate-image", async (req, res) => {
     modelStyle = "flux",
     count = 2,
     attachments = [],
-  } = req.body;
+  } = req.body || {};
 
   if (!prompt && (!Array.isArray(attachments) || attachments.length === 0)) {
     return res.status(400).json({ error: "Provide an image prompt or reference photo." });
   }
 
   const ratioDims: Record<string, { w: number; h: number }> = {
-    "16:9": { w: 1920, h: 1080 },
-    "1:1": { w: 1536, h: 1536 },
-    "4:3": { w: 1600, h: 1200 },
-    "9:16": { w: 1080, h: 1920 },
+    "16:9": { w: 1344, h: 768 },
+    "1:1": { w: 1024, h: 1024 },
+    "4:3": { w: 1152, h: 864 },
+    "9:16": { w: 768, h: 1344 },
   };
 
   try {
-    const ai = getGeminiClient();
-    const imageCount = Math.min(2, Math.max(1, Number(count) || 2));
+    const startTs = Date.now();
+    const isVercel = Boolean(process.env.VERCEL);
+    const imageCount = Math.min(2, Math.max(1, Number(count) || 1));
     const userPrompt = String(prompt || "Create a high-resolution visual redesign based on the attached image.").trim();
 
-    // Step 1: Use Gemini 4 Hydrogen (free-tier) to inspect any attached photo + art-direct 2 crisp variations
-    const parts = buildUserParts(
-      `Act as an elite art director & photography prompt engineer. Based on Eric's request ("${userPrompt}") and any attached image, return JSON with:
+    let chosenRatio = ratioDims[aspectRatio] ? aspectRatio : "16:9";
+    let summaryText = `Generated visual concepts for **"${userPrompt}"**.`;
+    let promptsToRender = [
+      `${userPrompt}, ultra-sharp editorial photography, natural directional lighting, rich textures, Leica 50mm`,
+      `${userPrompt}, dramatic studio perspective, fine art composition, crisp detail`,
+    ].slice(0, imageCount);
+
+    // Step 1: Optional Gemini 4 Hydrogen art direction (strictly guarded on GEMINI_API_KEY)
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        const ai = getGeminiClient();
+        const parts = buildUserParts(
+          `Act as an elite art director & photography prompt engineer. Based on Eric's request ("${userPrompt}") and any attached image, return JSON with:
 1. aspectRatio: best fit from "16:9", "1:1", "4:3", or "9:16" (default "${aspectRatio}")
 2. summary: a sharp 2-sentence art-direction commentary on the composition, lighting, and visual impact (never apologize, never say you cannot generate images).
 3. variations: array of ${imageCount} distinct ultra-detailed image prompts (under 55 words each, vivid lighting, lens, materials, composition; strictly preserve any user constraint like "no text" or "white background").`,
-      attachments
-    );
+          attachments
+        );
 
-    let chosenRatio = ratioDims[aspectRatio] ? aspectRatio : "16:9";
-    let summaryText = `Generated ${imageCount} high-resolution concepts for **"${userPrompt}"**.`;
-    let promptsToRender = [
-      `${userPrompt}, ultra-sharp 8k editorial photography, natural directional lighting, rich textures, Leica 50mm`,
-      `${userPrompt}, dramatic studio perspective, high-contrast fine art composition, crisp detail`,
-    ].slice(0, imageCount);
-
-    if (process.env.GEMINI_API_KEY) {
-      try {
         const artRes = await ai.models.generateContent({
           model: "gemini-4-hydrogen",
           contents: [{ role: "user", parts }],
@@ -1271,41 +1582,63 @@ app.post("/api/chat/generate-image", async (req, res) => {
 
     const dims = ratioDims[chosenRatio] || ratioDims["16:9"];
     const baseSeed = Math.floor(Math.random() * 900000);
+    const images: any[] = [];
 
-    // Step 2: Concurrently render and cache all high-res images on same-origin server
-    const renderedResults = await Promise.allSettled(
-      promptsToRender.map((varPrompt, idx) =>
-        fetchHighResRenderedImage({
+    // Step 2: Render sequentially across staggered providers so we don't trigger parallel IP rate limits
+    for (let idx = 0; idx < promptsToRender.length; idx++) {
+      if (idx > 0 && Date.now() - startTs > (isVercel ? 18000 : 32000)) {
+        break;
+      }
+      const varPrompt = promptsToRender[idx];
+      const seed = baseSeed + idx * 131;
+      try {
+        const r = await fetchHighResRenderedImage({
           prompt: varPrompt,
           width: dims.w,
           height: dims.h,
           model: idx === 0 ? modelStyle : modelStyle === "flux" ? "flux-realism" : modelStyle,
-          seed: baseSeed + idx * 131,
-        }).then((r) => {
-          const assetId = storeMediaAsset(r.buffer, r.mimeType);
-          const fallbackProxy = `/api/image/proxy?prompt=${encodeURIComponent(varPrompt)}&width=${r.width}&height=${r.height}&model=${encodeURIComponent(r.model)}&seed=${r.seed}`;
-          const isVercel = Boolean(process.env.VERCEL);
-          return {
-            id: assetId,
-            url: isVercel ? fallbackProxy : `/api/media/asset/${assetId}`,
-            fallbackUrl: fallbackProxy,
-            prompt: varPrompt,
-            width: r.width,
-            height: r.height,
-            model: r.model,
-            seed: r.seed,
-          };
-        })
-      )
-    );
+          seed,
+          providerOffset: idx,
+        });
+        const assetId = storeMediaAsset(r.buffer, r.mimeType);
+        const fallbackProxy = `/api/image/proxy?prompt=${encodeURIComponent(varPrompt)}&width=${r.width}&height=${r.height}&model=${encodeURIComponent(r.model)}&seed=${r.seed}`;
+        images.push({
+          id: assetId,
+          url: isVercel ? `data:${r.mimeType};base64,${r.buffer.toString("base64")}` : `/api/media/asset/${assetId}`,
+          fallbackUrl: fallbackProxy,
+          prompt: varPrompt,
+          width: r.width,
+          height: r.height,
+          model: r.model,
+          seed: r.seed,
+        });
+      } catch (renderErr: any) {
+        console.warn(`Image slot ${idx + 1} server render deferred to client:`, renderErr?.message);
+      }
+    }
 
-    const images = renderedResults
-      .filter((r): r is PromiseFulfilledResult<any> => r.status === "fulfilled")
-      .map((r) => r.value);
-
+    // Step 3: If datacenter IP rate limits blocked server rendering, delegate seamlessly to browser-IP diffusion (never return HTTP 500!)
     if (images.length === 0) {
-      return res.status(502).json({
-        error: "Image rendering engines are temporarily busy. Please try again in a moment.",
+      const clientFallbackAssets = promptsToRender.slice(0, 1).map((varPrompt, idx) => {
+        const seed = baseSeed + idx * 131;
+        return {
+          id: `client-img-${Date.now()}-${idx}`,
+          url: `https://image.pollinations.ai/prompt/${encodeURIComponent(varPrompt)}?width=${Math.min(1280, dims.w)}&height=${Math.min(1280, dims.h)}&model=zimage&seed=${seed}&nologo=true`,
+          fallbackUrl: `/api/image/proxy?prompt=${encodeURIComponent(varPrompt)}&width=${dims.w}&height=${dims.h}&model=${encodeURIComponent(modelStyle)}&seed=${seed}`,
+          prompt: varPrompt,
+          width: dims.w,
+          height: dims.h,
+          model: `${modelStyle} (browser-render)`,
+          seed,
+          clientRenderRequired: true,
+        };
+      });
+
+      return res.json({
+        images: clientFallbackAssets,
+        summary: summaryText,
+        aspectRatio: chosenRatio,
+        clientFallbackRequired: true,
       });
     }
 
@@ -1316,7 +1649,25 @@ app.post("/api/chat/generate-image", async (req, res) => {
     });
   } catch (err: any) {
     console.error("Chat image generation error:", err);
-    res.status(500).json({ error: err?.message || "Failed to generate high-resolution images." });
+    const fallbackPrompt = String(prompt || "High resolution artistic visual concept").trim();
+    res.json({
+      images: [
+        {
+          id: `client-img-${Date.now()}`,
+          url: `https://image.pollinations.ai/prompt/${encodeURIComponent(fallbackPrompt)}?width=1024&height=576&model=zimage&seed=4242&nologo=true`,
+          fallbackUrl: `/api/image/proxy?prompt=${encodeURIComponent(fallbackPrompt)}&width=1024&height=576&model=flux&seed=4242`,
+          prompt: fallbackPrompt,
+          width: 1024,
+          height: 576,
+          model: "flux (browser-render)",
+          seed: 4242,
+          clientRenderRequired: true,
+        },
+      ],
+      summary: `Generated visual concept for **"${fallbackPrompt}"**.`,
+      aspectRatio: aspectRatio || "16:9",
+      clientFallbackRequired: true,
+    });
   }
 });
 
@@ -1328,7 +1679,7 @@ app.post("/api/chat/generate-video", async (req, res) => {
     duration = 10,
     cameraMotion = "zoom_in",
     attachments = [],
-  } = req.body;
+  } = req.body || {};
 
   if (!prompt && (!Array.isArray(attachments) || attachments.length === 0)) {
     return res.status(400).json({ error: "Provide a video concept or reference image." });
@@ -1341,7 +1692,8 @@ app.post("/api/chat/generate-video", async (req, res) => {
   };
 
   try {
-    const ai = getGeminiClient();
+    const startTs = Date.now();
+    const isVercel = Boolean(process.env.VERCEL);
     const userPrompt = String(prompt || "Cinematic motion sequence based on this reference frame.").trim();
     const safeDuration = Math.min(15, Math.max(4, Number(duration) || 10));
 
@@ -1367,6 +1719,7 @@ app.post("/api/chat/generate-video", async (req, res) => {
 
     if (process.env.GEMINI_API_KEY) {
       try {
+        const ai = getGeminiClient();
         const parts = buildUserParts(
           `Design a 3-beat cinematic video storyboard for: "${userPrompt}" (target duration: ${safeDuration}s).
 Return JSON with:
@@ -1434,25 +1787,41 @@ Return JSON with:
           height: dims.h,
           model: "flux",
           seed: baseSeed + idx * 41,
+          providerOffset: idx,
         }).then((r) => {
           const assetId = storeMediaAsset(r.buffer, r.mimeType);
           const fallbackProxy = `/api/image/proxy?prompt=${encodeURIComponent(sc.imagePrompt)}&width=${r.width}&height=${r.height}&model=${encodeURIComponent(r.model)}&seed=${r.seed}`;
-          const isVercel = Boolean(process.env.VERCEL);
           return {
-            url: isVercel ? fallbackProxy : `/api/media/asset/${assetId}`,
+            url: isVercel ? `data:${r.mimeType};base64,${r.buffer.toString("base64")}` : `/api/media/asset/${assetId}`,
             fallbackUrl: fallbackProxy,
             caption: sc.caption || `Beat ${idx + 1}`,
+            prompt: sc.imagePrompt,
+            width: r.width,
+            height: r.height,
+            seed: r.seed,
           };
         })
       )
     );
 
-    const frames = frameResults
+    let frames = frameResults
       .filter((r): r is PromiseFulfilledResult<any> => r.status === "fulfilled")
       .map((r) => r.value);
 
     if (frames.length === 0) {
-      return res.status(502).json({ error: "Video keyframe renderer is temporarily busy. Please try again." });
+      frames = scenes.map((sc, idx) => {
+        const seed = baseSeed + idx * 41;
+        return {
+          url: `https://image.pollinations.ai/prompt/${encodeURIComponent(sc.imagePrompt)}?width=${dims.w}&height=${dims.h}&model=zimage&seed=${seed}&nologo=true`,
+          fallbackUrl: `/api/image/proxy?prompt=${encodeURIComponent(sc.imagePrompt)}&width=${dims.w}&height=${dims.h}&model=flux&seed=${seed}`,
+          caption: sc.caption || `Beat ${idx + 1}`,
+          prompt: sc.imagePrompt,
+          width: dims.w,
+          height: dims.h,
+          seed,
+          clientRenderRequired: true,
+        };
+      });
     }
 
     const numFrames = safeDuration * 16;
@@ -1470,10 +1839,36 @@ Return JSON with:
         voiceoverScript,
         cliCommand,
       },
+      elapsedMs: Date.now() - startTs,
     });
   } catch (err: any) {
     console.error("Chat video generation error:", err);
-    res.status(500).json({ error: err?.message || "Failed to generate in-chat video." });
+    const userPrompt = String(prompt || "Cinematic motion sequence").trim();
+    const dims = dimsMap[aspectRatio] || dimsMap["16:9"];
+    res.json({
+      summary: `Storyboard clip prepared for **"${userPrompt}"**.`,
+      videoSpec: {
+        title: userPrompt.slice(0, 56),
+        duration: 10,
+        aspectRatio: dimsMap[aspectRatio] ? aspectRatio : "16:9",
+        cameraMotion: cameraMotion || "zoom_in",
+        engine: "Wan2.1 Storyboard + Motion Canvas",
+        frames: [
+          {
+            url: `https://image.pollinations.ai/prompt/${encodeURIComponent(userPrompt)}?width=${dims.w}&height=${dims.h}&model=zimage&seed=101&nologo=true`,
+            fallbackUrl: `/api/image/proxy?prompt=${encodeURIComponent(userPrompt)}&width=${dims.w}&height=${dims.h}&model=flux&seed=101`,
+            caption: "Beat 1 · Opening Frame",
+            prompt: userPrompt,
+            width: dims.w,
+            height: dims.h,
+            seed: 101,
+            clientRenderRequired: true,
+          },
+        ],
+        voiceoverScript: `Here is the motion concept for ${userPrompt.slice(0, 48)}.`,
+        cliCommand: `python generate.py --model_path models/Wan2.1-T2V-14B --prompt "${userPrompt.replace(/"/g, '\\"')}"`,
+      },
+    });
   }
 });
 

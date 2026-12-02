@@ -17,6 +17,7 @@ import {
   Trash2,
   Grid2x2,
 } from 'lucide-react';
+import { resolveImageWithFallback } from '../utils/clientImageRenderer';
 
 interface ImageStudioModalProps {
   isOpen: boolean;
@@ -384,28 +385,35 @@ export const ImageStudioModal: React.FC<ImageStudioModalProps> = ({
       const baseSeed = lockSeed ? seed : Math.floor(Math.random() * 900000);
       if (!lockSeed) setSeed(baseSeed);
 
-      const urls = Array.from({ length: batchCount }, (_, idx) => {
+      const proxyUrls = Array.from({ length: batchCount }, (_, idx) => {
         const variantSeed = baseSeed + idx;
         return `/api/image/proxy?prompt=${encodeURIComponent(fullPrompt)}&width=${
           ratio.width
         }&height=${ratio.height}&model=${encodeURIComponent(modelObj.apiModel)}&seed=${variantSeed}`;
       });
 
-      // Preload primary variant
-      await new Promise<void>((resolve) => {
-        const img = new Image();
-        img.src = urls[0];
-        img.onload = () => resolve();
-        img.onerror = () => resolve();
-      });
+      const resolvedResults = await Promise.all(
+        proxyUrls.map(async (serverUrl, idx) => {
+          const variantSeed = baseSeed + idx;
+          const resolved = await resolveImageWithFallback({
+            serverUrl,
+            prompt: fullPrompt,
+            width: ratio.width,
+            height: ratio.height,
+            seed: variantSeed,
+            model: modelObj.apiModel,
+          });
+          return resolved?.url || serverUrl;
+        })
+      );
 
-      setBatchResults(urls);
-      setSelectedImage(urls[0]);
+      setBatchResults(resolvedResults);
+      setSelectedImage(resolvedResults[0]);
       setEnhancedPrompt(fullPrompt);
 
       const historyItem: ImageHistoryItem = {
         id: `img-${Date.now()}`,
-        url: urls[0],
+        url: resolvedResults[0],
         prompt: prompt.trim(),
         modelLabel: modelObj.label,
         seed: baseSeed,

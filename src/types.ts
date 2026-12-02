@@ -84,12 +84,18 @@ export interface GeneratedImageAsset {
   height: number;
   model: string;
   seed: number;
+  clientRenderRequired?: boolean;
 }
 
 export interface GeneratedVideoFrame {
   url: string;
   fallbackUrl?: string;
   caption: string;
+  prompt?: string;
+  width?: number;
+  height?: number;
+  seed?: number;
+  clientRenderRequired?: boolean;
 }
 
 export interface GeneratedVideoSpec {

@@ -10,7 +10,8 @@ import {
   RefreshCw,
   Terminal,
 } from 'lucide-react';
-import { GeneratedVideoSpec } from '../types';
+import { GeneratedVideoSpec, GeneratedVideoFrame } from '../types';
+import { renderImageViaBrowserDiffusion } from '../utils/clientImageRenderer';
 
 interface InlineChatVideoCardProps {
   videoSpec: GeneratedVideoSpec;
@@ -49,26 +50,40 @@ export const InlineChatVideoCard: React.FC<InlineChatVideoCardProps> = ({
     let cancelled = false;
     setImagesReady(false);
 
-    const loadFrame = (url: string, fallbackUrl?: string) =>
+    const loadFrame = (frame: GeneratedVideoFrame) =>
       new Promise<HTMLImageElement>((resolve) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => resolve(img);
-        img.onerror = () => {
-          if (fallbackUrl && img.src !== fallbackUrl) {
-            const retry = new Image();
-            retry.crossOrigin = 'anonymous';
-            retry.onload = () => resolve(retry);
-            retry.onerror = () => resolve(retry);
-            retry.src = fallbackUrl;
-          } else {
-            resolve(img);
-          }
+        const tryUrl = (targetUrl: string, onFail: () => void) => {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => resolve(img);
+          img.onerror = onFail;
+          img.src = targetUrl;
         };
-        img.src = url;
+
+        tryUrl(frame.url, async () => {
+          if (frame.fallbackUrl && frame.fallbackUrl !== frame.url) {
+            tryUrl(frame.fallbackUrl, async () => {
+              if (frame.prompt) {
+                const recovered = await renderImageViaBrowserDiffusion({
+                  prompt: frame.prompt,
+                  width: frame.width || dims.w,
+                  height: frame.height || dims.h,
+                  seed: frame.seed,
+                });
+                if (recovered?.url) {
+                  tryUrl(recovered.url, () => resolve(new Image()));
+                  return;
+                }
+              }
+              resolve(new Image());
+            });
+          } else {
+            resolve(new Image());
+          }
+        });
       });
 
-    Promise.all(frames.map((f) => loadFrame(f.url, f.fallbackUrl))).then((imgs) => {
+    Promise.all(frames.map((f) => loadFrame(f))).then((imgs) => {
       if (cancelled) return;
       loadedImgsRef.current = imgs.filter((i) => i.complete && i.naturalWidth > 0);
       setImagesReady(true);
