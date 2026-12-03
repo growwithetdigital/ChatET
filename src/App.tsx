@@ -775,6 +775,8 @@ export default function App() {
       modelLabel: modelOption.label,
     };
 
+    let clientFallbackRequested = false;
+
     try {
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
@@ -815,7 +817,12 @@ export default function App() {
           if (!jsonStr) continue;
           try {
             const parsed = JSON.parse(jsonStr);
-            if (parsed.error) sseError = parsed.error;
+            if (parsed.clientFallbackRequired) {
+              clientFallbackRequested = true;
+            }
+            if (parsed.error || parsed.clientFallbackRequired) {
+              sseError = parsed.error || 'SERVER_FALLBACK_REQUIRED';
+            }
             if (parsed.text) accumulatedText += parsed.text;
             if (Array.isArray(parsed.sources) && parsed.sources.length > 0) {
               latestSources = parsed.sources;
@@ -852,6 +859,7 @@ export default function App() {
           samplingParams: params.samplingPayload,
           modelId: params.modelId,
           customModelSpec: modelOption,
+          skipServerChat: clientFallbackRequested,
           onChunk: (delta, sourcesUpdate, meta) => {
             if (delta) accumulatedText += delta;
             if (Array.isArray(sourcesUpdate) && sourcesUpdate.length > 0) {
@@ -2017,6 +2025,7 @@ export default function App() {
         content: m.content,
       }));
 
+      let branchClientFallbackRequested = false;
       try {
         const response = await fetch('/api/chat/stream', {
           method: 'POST',
@@ -2042,6 +2051,7 @@ export default function App() {
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder('utf-8');
+        let branchSseError: string | null = null;
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -2052,12 +2062,21 @@ export default function App() {
               if (!jsonStr) continue;
               try {
                 const parsed = JSON.parse(jsonStr);
+                if (parsed.clientFallbackRequired) {
+                  branchClientFallbackRequested = true;
+                }
+                if (parsed.error || parsed.clientFallbackRequired) {
+                  branchSseError = parsed.error || 'SERVER_FALLBACK_REQUIRED';
+                }
                 applyBranchUpdate(parsed.text || '', parsed.sources);
               } catch {
                 // ignore malformed SSE chunk
               }
             }
           }
+        }
+        if (branchSseError && !accumulatedText) {
+          throw new Error(branchSseError);
         }
       } catch (err: any) {
         if (err?.name === 'AbortError') throw err;
@@ -2072,6 +2091,7 @@ export default function App() {
             customEt: customEtPayload,
             memoryItems: memoryPayload,
             samplingParams: branchSampling,
+            skipServerChat: branchClientFallbackRequested,
             onChunk: (d, s) => applyBranchUpdate(d, s),
           });
         }
